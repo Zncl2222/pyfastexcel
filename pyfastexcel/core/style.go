@@ -147,6 +147,17 @@ func getFillStyle(fillMap map[string]interface{}) excelize.Fill {
 	return fillStyle
 }
 
+// cellFillStyle uses the default no-fill entry when a cell style does not
+// specify a color. Excelize 2.9 otherwise emits an empty <fill> for a pattern
+// with no colors, which openpyxl cannot deserialize. Leave charts unchanged.
+func cellFillStyle(settings map[string]interface{}) excelize.Fill {
+	fill := getFillStyle(settings)
+	if fill.Type == "pattern" && len(fill.Color) == 0 {
+		return excelize.Fill{}
+	}
+	return fill
+}
+
 // getBorderStyle extracts border style information from a map and returns a slice of excelize.Border objects.
 //
 // Args:
@@ -275,7 +286,7 @@ func createStylesOrdered(
 		customNumFmt := style.(map[string]interface{})["CustomNumFmt"].(string)
 		customStyle, err := file.NewStyle(&excelize.Style{
 			Font:         getFontStyle(style.(map[string]interface{})["Font"].(map[string]interface{})),
-			Fill:         getFillStyle(style.(map[string]interface{})["Fill"].(map[string]interface{})),
+			Fill:         cellFillStyle(style.(map[string]interface{})["Fill"].(map[string]interface{})),
 			Border:       getBorderStyle(style.(map[string]interface{})["Border"].(map[string]interface{})),
 			Alignment:    getAlignmentStyle(style.(map[string]interface{})["Alignment"].(map[string]interface{})),
 			Protection:   getProtectionStyle(style.(map[string]interface{})["Protection"].(map[string]interface{})),

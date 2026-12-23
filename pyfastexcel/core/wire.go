@@ -46,6 +46,14 @@ type wireMetadata struct {
 // WriteExcelV2 generates raw XLSX bytes from either the PFX2 wire format or
 // the complete legacy JSON payload used by the debugging escape hatch.
 func WriteExcelV2(payload []byte) (result []byte, err error) {
+	result, err = writeExcelV2(payload, true)
+	if errors.Is(err, errUseStreamWriter) {
+		return writeExcelV2(payload, false)
+	}
+	return result, err
+}
+
+func writeExcelV2(payload []byte, direct bool) (result []byte, err error) {
 	defer recoverAsError(&err)
 
 	writer, build, err := prepareWorkbookPayload(payload)
@@ -56,6 +64,7 @@ func WriteExcelV2(payload []byte) (result []byte, err error) {
 		err = errors.Join(err, writer.File.Close())
 	}()
 
+	writer.allowDirect = direct
 	if err = build(); err != nil {
 		return nil, err
 	}
@@ -67,6 +76,14 @@ func WriteExcelV2(payload []byte) (result []byte, err error) {
 // the destination is opened, preserving the legacy save path on generation
 // failure while retaining open(2) semantics for symlinks and existing files.
 func WriteExcelV2ToFile(payload []byte, path string) (err error) {
+	err = writeExcelV2ToFile(payload, path, true)
+	if errors.Is(err, errUseStreamWriter) {
+		return writeExcelV2ToFile(payload, path, false)
+	}
+	return err
+}
+
+func writeExcelV2ToFile(payload []byte, path string, direct bool) (err error) {
 	defer recoverAsError(&err)
 
 	writer, build, err := prepareWorkbookPayload(payload)
@@ -80,6 +97,7 @@ func WriteExcelV2ToFile(payload []byte, path string) (err error) {
 		}
 	}()
 
+	writer.allowDirect = direct
 	if err = build(); err != nil {
 		return err
 	}
@@ -113,7 +131,7 @@ func (ew *ExcelWriter) writeToTemporary(path string) (temporaryPath string, err 
 			err = errors.Join(err, temporary.Close())
 		}
 		if !keepTemporary {
-			if removeErr := os.Remove(temporaryPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			if removeErr := os.Remove(temporary.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 				err = errors.Join(err, fmt.Errorf("remove temporary output: %w", removeErr))
 			}
 		}
@@ -395,6 +413,10 @@ func (ew *ExcelWriter) buildWireWorkbook(decoder *msgpack.Decoder, wire wireConf
 		if sheetData["WriterEngine"] == "NormalWriter" {
 			allStreamSheets = false
 		}
+	}
+
+	if ew.allowDirect && allStreamSheets && ew.canStreamXML(wire) {
+		return ew.prepareDirectSheets(wire, noStyleBySheet)
 	}
 
 	// Multiple stream sheets can serialize rows concurrently (excelize

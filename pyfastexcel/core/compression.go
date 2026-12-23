@@ -8,14 +8,15 @@ import (
 )
 
 // zipLevelEnvVar selects the DEFLATE speed/size trade-off for workbook
-// output. Unset keeps the Go standard library compressor (level 5), which
-// produces byte-for-byte the same archives as previous releases. Levels 1-9
+// output. Unset keeps the Go standard library compressor at level 5. Large
+// direct sheets may restart its dictionary once per MiB. Levels 1-9
 // switch to klauspost/compress: level 1 is fastest, level 9 is smallest;
 // level 6 compresses the reference 1.5M-cell workload about 3x faster than
 // the standard library for roughly 20% larger files.
 const zipLevelEnvVar = "PYFASTEXCEL_ZIP_LEVEL"
 
 var configureZipOnce sync.Once
+var customZipLevel bool
 
 // configureZipCompression applies PYFASTEXCEL_ZIP_LEVEL once per process.
 // Registration happens before any workbook bytes are produced, and the
@@ -45,5 +46,6 @@ func configureZipCompression() {
 			return
 		}
 		setFastZipLevel(level)
+		customZipLevel = true
 	})
 }

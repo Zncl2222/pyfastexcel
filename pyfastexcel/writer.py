@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
+from math import isfinite
 from typing import Any, Optional
 
 from .style import CustomStyle
 from .utils import validate_and_register_style
+from .wire import _CompactRows
 from .workbook import Workbook
 from .worksheet import WorkSheet
 
@@ -16,7 +18,12 @@ class StreamWriter(Workbook):
 
     def __init__(self, data: Optional[list[dict[str, str]]] = None):
         super().__init__()
-        self._row_list = []
+        self._pending_values = []
+        self._pending_styles = []
+        self._pending_pairs = None
+        self._pending_check = False
+        self._previous_names = ()
+        self._cached_columns = None
         self.data = data
         self._collections = self._get_style_collections()
         self._cache: dict[tuple[Any, ...], str] = {}
@@ -24,6 +31,22 @@ class StreamWriter(Workbook):
         # only ever registered or overridden, never removed, so a validated
         # name stays resolvable for the lifetime of this writer.
         self._validated_style_names: set[str] = {'DEFAULT_STYLE'}
+
+    @property
+    def _row_list(self):
+        # Some legacy callers inspect the pending row. Once exposed, keep
+        # appending to that same list until create_row() hands it to the sheet.
+        if self._pending_pairs is None:
+            self._pending_pairs = list(zip(self._pending_values, self._pending_styles))
+            self._pending_values = []
+            self._pending_styles = []
+        return self._pending_pairs
+
+    @_row_list.setter
+    def _row_list(self, pairs):
+        self._pending_pairs = pairs
+        self._pending_styles = []
+        self._pending_values = []
 
     @property
     def wb(self) -> StreamWriter:
@@ -129,11 +152,21 @@ class StreamWriter(Workbook):
             resolved_style_type = type(style)
             if not kwargs and resolved_style_type is str:
                 self._validated_style_names.add(style)
-        if not isinstance(value, (int, float, str)):
-            value = f'{value}'
-        elif isinstance(value, float):
-            value = float(value)
-        self._row_list.append((value, style))
+        kind = type(value)
+        if kind is float:
+            if not isfinite(value):
+                self._pending_check = True
+        elif kind is not int and kind is not str and kind is not bool:
+            self._pending_check = True
+            if isinstance(value, float):
+                value = float(value)
+            elif not isinstance(value, (int, str)):
+                value = f'{value}'
+        if self._pending_pairs is None and type(style) is str:
+            self._pending_values.append(value)
+            self._pending_styles.append(style)
+        else:
+            self._row_list.append((value, style))
 
     def row_append_list(
         self,
@@ -159,6 +192,10 @@ class StreamWriter(Workbook):
             resolved_style_type = type(style)
             if not kwargs and resolved_style_type is str:
                 self._validated_style_names.add(style)
+        if create_row and type(style) is str:
+            storage = self.workbook[self.sheet]._storage
+            if isinstance(storage, _CompactRows) and storage.stage(value, style):
+                return
         value = tuple(
             (
                 float(x) if isinstance(x, float) else x if isinstance(x, (int, str)) else f'{x}',
@@ -168,7 +205,7 @@ class StreamWriter(Workbook):
         )
 
         if create_row:
-            self.workbook[self.sheet].data.append(value)
+            self._append_pairs(self.workbook[self.sheet], value, mutable=False)
         else:
             self._row_list.extend(value)
 
@@ -187,7 +224,9 @@ class StreamWriter(Workbook):
         if isinstance(style, (list, tuple)):
             if kwargs:
                 raise ValueError('Per-column styles cannot be combined with style kwargs.')
-            self.workbook[self.sheet].data.append(self._pair_row_with_styles(values, style))
+            worksheet = self.workbook[self.sheet]
+            resolved = self._resolve_style_row(style)
+            self._append_resolved(worksheet, values, resolved)
             return
         self.row_append_list(values, style=style, create_row=True, **kwargs)
 
@@ -202,15 +241,34 @@ class StreamWriter(Workbook):
             if kwargs:
                 raise ValueError('Per-column styles cannot be combined with style kwargs.')
             resolved = self._resolve_style_row(style)
-            data = self.workbook[self.sheet].data
+            worksheet = self.workbook[self.sheet]
             for row in rows:
-                data.append(self._pair_row_with_resolved(row, resolved))
+                self._append_resolved(worksheet, row, resolved)
             return
         for row in rows:
             self.append_row(row, style=style, **kwargs)
 
+    def _append_resolved(self, worksheet, values, resolved) -> None:
+        storage = worksheet._storage
+        if isinstance(storage, _CompactRows) and storage.stage(values, resolved):
+            return
+        pairs = self._pair_row_with_resolved(values, resolved)
+        self._append_pairs(worksheet, pairs, mutable=False)
+
+    @staticmethod
+    def _append_pairs(worksheet, pairs, *, mutable: bool) -> None:
+        storage = worksheet._storage
+        if isinstance(storage, _CompactRows):
+            values, names = zip(*pairs) if pairs else ((), ())
+            storage.needs_check.add(len(storage))
+            storage.rows.append((values, names, mutable))
+        else:
+            worksheet.data.append(pairs)
+
     def _resolve_style_row(self, styles: list[str | CustomStyle]) -> tuple[str, ...]:
         """Resolve one style per column to validated workbook-local names."""
+        if styles is self._cached_columns:
+            return styles
         resolved = []
         for style in styles:
             style_type = type(style)
@@ -222,6 +280,11 @@ class StreamWriter(Workbook):
             if name_type is str:
                 self._validated_style_names.add(name)
             resolved.append(name)
+        if type(styles) is tuple and all(type(item) is str for item in styles):
+            # Cache only an immutable tuple of exact names. A list or a
+            # CustomStyle can change between calls and must be resolved again.
+            self._cached_columns = styles
+            return styles
         return tuple(resolved)
 
     def _pair_row_with_styles(
@@ -236,6 +299,8 @@ class StreamWriter(Workbook):
         values: Iterable[Any],
         resolved: tuple[str, ...],
     ) -> tuple[tuple[Any, str], ...]:
+        if type(values) is range and len(values) == len(resolved):
+            return tuple(zip(values, resolved))
         normalized = [
             x if isinstance(x, (int, str)) else float(x) if isinstance(x, float) else f'{x}'
             for x in values
@@ -250,5 +315,20 @@ class StreamWriter(Workbook):
         """
         Creates a row in the Excel data, and clean the current _row_list.
         """
-        self.workbook[self.sheet].data.append(self._row_list)
-        self._row_list = []
+        worksheet = self.workbook[self.sheet]
+        storage = worksheet._storage
+        if self._pending_pairs is None and isinstance(storage, _CompactRows):
+            names = tuple(self._pending_styles)
+            if names == self._previous_names:
+                names = self._previous_names
+            else:
+                self._previous_names = names
+            if self._pending_check:
+                storage.needs_check.add(len(storage))
+            storage.rows.append((tuple(self._pending_values), names, True))
+        else:
+            worksheet.data.append(self._row_list)
+        self._pending_values = []
+        self._pending_styles = []
+        self._pending_pairs = None
+        self._pending_check = False

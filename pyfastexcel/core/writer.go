@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -33,6 +34,8 @@ type ExcelWriter struct {
 	// WireRowStream references the MessagePack row bytes of a PFX2 payload;
 	// sheet_offsets index into it for concurrent per-sheet decoding.
 	WireRowStream []byte
+	allowDirect   bool
+	direct        map[string]directSheet
 }
 
 // WriteExcel takes a JSON string containing file properties, styles,
@@ -225,6 +228,13 @@ func (ew *ExcelWriter) buildLegacyWorkbook() error {
 }
 
 func (ew *ExcelWriter) writeToBytes() ([]byte, error) {
+	if ew.direct != nil {
+		var output bytes.Buffer
+		if err := ew.writeTo(&output); err != nil {
+			return nil, err
+		}
+		return output.Bytes(), nil
+	}
 	buffer, err := ew.File.WriteToBuffer()
 	if err != nil {
 		return nil, fmt.Errorf("serialize workbook: %w", err)
@@ -233,6 +243,9 @@ func (ew *ExcelWriter) writeToBytes() ([]byte, error) {
 }
 
 func (ew *ExcelWriter) writeTo(output io.Writer) error {
+	if ew.direct != nil {
+		return ew.streamXML(output)
+	}
 	if err := ew.File.Write(output); err != nil {
 		return fmt.Errorf("serialize workbook: %w", err)
 	}

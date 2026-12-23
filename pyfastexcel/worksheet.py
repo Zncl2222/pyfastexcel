@@ -33,6 +33,7 @@ from .utils import (
     validate_and_register_style,
 )
 from .validators import validate_call
+from .wire import _CompactRows
 
 
 class WorkSheetBase:
@@ -83,7 +84,7 @@ class WorkSheetBase:
         """
         self._style_manager = style_manager if style_manager is not None else StyleManager()
         self._sheet = self._get_default_sheet()
-        self._data = []
+        self._storage = _CompactRows()
         self._merged_cells_list = []
         self._width_dict = {}
         self._height_dict = {}
@@ -127,6 +128,18 @@ class WorkSheetBase:
                 raise TypeError('plain_data should be a valid 2D list of strings.')
             self._data = plain_data
             self._sheet['NoStyle'] = True
+
+    @property
+    def _data(self):
+        # Once the list is exposed, never replace it. Existing aliases, direct
+        # edits, indexing and all subsequent appends must see the same object.
+        if isinstance(self._storage, _CompactRows):
+            self._storage = self._storage.expand()
+        return self._storage
+
+    @_data.setter
+    def _data(self, value):
+        self._storage = value
 
     @property
     def data(self):
@@ -193,8 +206,12 @@ class WorkSheetBase:
             )
 
     def _transfer_to_dict(self) -> dict[str, Any]:
-        self._sheet = {
-            'Data': self._data,
+        self._sheet = self._sheet_mapping(self._data)
+        return self._sheet
+
+    def _sheet_mapping(self, rows):
+        return {
+            'Data': rows,
             'MergeCells': self._merged_cells_list,
             'Width': self._width_dict,
             'Height': self._height_dict,
@@ -211,7 +228,6 @@ class WorkSheetBase:
             'SheetVisible': self._sheet_visible,
             'WriterEngine': self._writer_engine,
         }
-        return self._sheet
 
     def _get_default_sheet(self) -> dict[str, dict[str, list]]:
         return {

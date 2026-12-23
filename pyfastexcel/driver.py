@@ -14,7 +14,7 @@ from .logformatter import formatter
 from .manager import StyleManager
 from .style import CustomStyle
 from .validators import TableFinalValidation
-from .wire import encode_payload
+from .wire import _CompactRows, encode_payload
 from .worksheet import WorkSheet
 
 BASE_DIR = Path(__file__).resolve().parent
@@ -244,7 +244,7 @@ class ExcelDriver:
         self.file_props = self._get_default_file_props()
         self.sheet = 'Sheet1'
         self._sheet_list = tuple(['Sheet1'])
-        self._dict_wb = {}
+        self._last_export = {}
         self.protection = {}
 
     @property
@@ -307,7 +307,7 @@ class ExcelDriver:
         """
         catch_panic = 0 if ignore_go_panic is False else 1
         native = NativeExcelClient(self._read_lib(lib_path), debug=self.DEBUG)
-        export_data = self._build_export_data()
+        export_data = self._collect_export(compact=True)
         payload = encode_payload(export_data, force_json=not native.supports_v2_export)
         self.decoded_bytes = native.export_bytes(payload, catch_panic)
         return self.decoded_bytes
@@ -318,18 +318,25 @@ class ExcelDriver:
             return False
 
         catch_panic = 0 if ignore_go_panic is False else 1
-        export_data = self._build_export_data()
+        export_data = self._collect_export(compact=True)
         payload = encode_payload(export_data)
         native.export_to_file(payload, path, catch_panic)
         return True
 
     def _build_export_data(self) -> dict[str, Any]:
+        return self._collect_export(compact=False)
+
+    def _collect_export(self, *, compact: bool) -> dict[str, Any]:
         self._create_style()
         workbook_data: dict[str, Any] = {}
 
         # Transfer all WorkSheet objects to the workbook dictionary.
         for sheet in self._sheet_list:
             worksheet = self.workbook[sheet]
+            rows = worksheet._storage
+            if compact and isinstance(rows, _CompactRows) and rows and not worksheet._table_list:
+                workbook_data[sheet] = worksheet._sheet_mapping(rows)
+                continue
             workbook_data[sheet] = worksheet._transfer_to_dict()
             if worksheet._table_list:
                 TableFinalValidation(
@@ -337,7 +344,14 @@ class ExcelDriver:
                     table_list=worksheet._table_list,
                 )
 
-        self._dict_wb = workbook_data
+        # Keep the historical inspection snapshot without pinning compact
+        # buffers after the worksheet has been edited or its list exposed.
+        self._last_export = {
+            name: dict(item, Data=self.workbook[name])
+            if isinstance(item['Data'], _CompactRows)
+            else item
+            for name, item in workbook_data.items()
+        }
         return {
             'content': workbook_data,
             'file_props': self.file_props,
@@ -345,6 +359,13 @@ class ExcelDriver:
             'protection': self.protection,
             'sheet_order': self._sheet_list,
         }
+
+    @property
+    def _dict_wb(self):
+        for item in self._last_export.values():
+            if isinstance(item['Data'], WorkSheet):
+                item['Data'] = item['Data'].data
+        return self._last_export
 
     def _read_lib(self, lib_path: str) -> ctypes.CDLL:  # pragma: no cover
         """
@@ -389,7 +410,9 @@ class ExcelDriver:
         return {
             attr: getattr(self, attr)
             for attr in dir(self)
-            if not callable(getattr(self, attr)) and isinstance(getattr(self, attr), CustomStyle)
+            if attr not in ('_dict_wb', '_row_list')
+            and not callable(getattr(self, attr))
+            and isinstance(getattr(self, attr), CustomStyle)
         }
 
     def _create_style(self) -> None:
