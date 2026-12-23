@@ -93,7 +93,17 @@ def test_direct_mixed_sheet_types_and_worksheet_options(monkeypatch, tmp_path, p
     assert b'<pane ' in original['xl/worksheets/sheet1.xml']
 
 
-@pytest.mark.parametrize('s', ['_x0044_', '台' * 33000, '=&<"\'>', '\x00\t\n\r', '\ufeff', ''])
+@pytest.mark.parametrize(
+    's',
+    [
+        '_x0044_',
+        pytest.param('台' * 33000, id='long-unicode'),
+        '=&<"\'>',
+        '\x00\t\n\r',
+        '\ufeff',
+        '',
+    ],
+)
 def test_direct_text_edge_cases(tmp_path, monkeypatch, s):
     w = Report()
     w.append_rows((range(36) for _ in range(1100)), style='red')

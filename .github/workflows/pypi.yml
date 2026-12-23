@@ -35,15 +35,12 @@ jobs:
     strategy:
       matrix:
         include:
-          # ubuntu-22.04 runner + debian:bullseye Docker (Debian 11, GLIBC 2.31)
-          # to maintain the same GLIBC compatibility as the old ubuntu-20.04 build.
-          # Go 1.27.x has no official bullseye image, so we install the Go
-          # toolchain from the official tarball on top of debian:bullseye.
+          # Build with the same glibc baseline as the manylinux2014 wheel.
           - runs-on: ubuntu-22.04
             plat-name: manylinux2014_x86_64
           - runs-on: windows-latest
             plat-name: win-amd64
-          - runs-on: macos-14
+          - runs-on: macos-15
             plat-name: macosx_11_0_arm64
     runs-on: ${{ matrix.runs-on }}
     if: startsWith(github.ref, 'refs/tags/') || github.event_name != 'release'
@@ -60,18 +57,22 @@ jobs:
       - name: Build shared library (Linux)
         if: runner.os == 'Linux'
         run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/go.tar.gz"
+          curl -fsSL --retry 3 -o "$archive" https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+          echo "174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  $archive" | sha256sum -c -
+          # PyPA manylinux2014 x86_64, 2026.12.11-1
           docker run --rm \
-            -v ${{ github.workspace }}:/workspace \
+            -v "$GITHUB_WORKSPACE:/workspace" \
+            -v "$archive:/tmp/go.tar.gz:ro" \
             -w /workspace \
-            debian:bullseye \
-            bash -c "set -e && \
-              apt-get update -q && apt-get install -y gcc make curl git -q && \
-              curl -fsSL -o /tmp/go.tar.gz https://go.dev/dl/go1.27.5.linux-amd64.tar.gz && \
-              echo '174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91  /tmp/go.tar.gz' | sha256sum -c - && \
-              tar -C /usr/local -xzf /tmp/go.tar.gz && \
-              export PATH=\$PATH:/usr/local/go/bin && \
-              git config --global --add safe.directory /workspace && \
-              CGO_ENABLED=1 make"
+            quay.io/pypa/manylinux2014_x86_64@sha256:87d00d62fe5a878c2ac82a1b6dd025b930ff665db6204298eff11f5d13cd0c35 \
+            bash -euc '
+              tar -C /usr/local -xzf /tmp/go.tar.gz
+              export PATH="/usr/local/go/bin:$PATH"
+              git config --global --add safe.directory /workspace
+              CGO_ENABLED=1 make -B build
+            '
       - name: Build shared library
         if: runner.os != 'Linux'
         run: |
@@ -132,7 +133,7 @@ jobs:
     runs-on: ${{ matrix.runs-on }}
     strategy:
       matrix:
-        runs-on: [ubuntu-latest, ubuntu-22.04, windows-latest, macos-14]
+        runs-on: [ubuntu-latest, ubuntu-22.04, windows-latest, macos-15]
         python-version: ['3.10', '3.11', '3.12', '3.13']
         include:
           - python-version: '3.14'
