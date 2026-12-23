@@ -4,17 +4,19 @@ import (
 	"archive/zip"
 	"bytes"
 	"compress/flate"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io"
 	"math"
-	"math/rand"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/vmihailenco/msgpack/v5"
 )
 
 func directTestInput(t *testing.T, plain bool, extra any) []byte {
@@ -116,7 +118,13 @@ func TestDirectFallbackAndErrorCleanup(t *testing.T) {
 	t.Setenv("TMPDIR", dir)
 	t.Setenv("PYFASTEXCEL_DISABLE_DIRECT", "")
 	t.Setenv("PYFASTEXCEL_SEQUENTIAL", "")
-	target := filepath.Join(dir, "old.xlsx")
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	const filename = "old.xlsx"
+	target := filepath.Join(dir, filename)
 	input := directTestInput(t, false, "_x0041_")
 	if _, err := writeExcelV2(input, true); !errors.Is(err, errUseStreamWriter) {
 		t.Fatalf("missing fallback %v", err)
@@ -125,10 +133,14 @@ func TestDirectFallbackAndErrorCleanup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	retried, err := WriteExcelV2(input)
+	if err != nil || !reflect.DeepEqual(unpackDirect(t, retried), unpackDirect(t, want)) {
+		t.Fatalf("byte export retry did not match excelize: %v", err)
+	}
 	if err := WriteExcelV2ToFile(input, target); err != nil {
 		t.Fatal(err)
 	}
-	got, err := os.ReadFile(target)
+	got, err := root.ReadFile(filename)
 	if err != nil || !reflect.DeepEqual(unpackDirect(t, got), unpackDirect(t, want)) {
 		t.Fatal("retry did not match excelize")
 	}
@@ -138,7 +150,7 @@ func TestDirectFallbackAndErrorCleanup(t *testing.T) {
 		if err := WriteExcelV2ToFile(bad, target); err == nil {
 			t.Fatal("accepted malformed rows")
 		}
-		invalid, err = os.ReadFile(target)
+		invalid, err = root.ReadFile(filename)
 		if err != nil || !bytes.Equal(invalid, got) {
 			t.Fatal("destination changed on failure")
 		}
@@ -155,7 +167,9 @@ func (failedDeflateOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPi
 
 func TestParallelDeflateBoundaries(t *testing.T) {
 	input := make([]byte, 5*deflateBlockSize+13)
-	rand.New(rand.NewSource(2222)).Read(input)
+	if _, err := rand.Read(input); err != nil {
+		t.Fatal(err)
+	}
 	for _, n := range []int{0, 1, deflateBlockSize - 1, deflateBlockSize, deflateBlockSize + 1, len(input)} {
 		var dst bytes.Buffer
 		w, err := newParallelDeflater(&dst, 3)
@@ -211,4 +225,130 @@ func TestDirectConcurrentExports(t *testing.T) {
 		}()
 	}
 	wg.Wait()
+}
+
+func TestDirectRenamedSheetsMatchStreamWriter(t *testing.T) {
+	t.Setenv("PYFASTEXCEL_DISABLE_DIRECT", "")
+	t.Setenv("PYFASTEXCEL_SEQUENTIAL", "")
+	input := newMultiSheetPFX2Payload(t, multiSheetTestRows(3, 1400), nil)
+	input = mutatePFX2TestMetadata(t, input, func(m map[string]any) {
+		content := m["content"].(map[string]any)
+		for _, data := range content {
+			sheet := data.(map[string]any)
+			sheet["GroupedRow"] = []any{}
+			sheet["GroupedCol"] = []any{}
+		}
+		content["Summary"] = content["Sheet1"]
+		delete(content, "Sheet1")
+		m["sheet_order"].([]any)[0] = "Summary"
+	})
+	w, build, err := prepareWorkbookPayload(input)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.File.Close()
+	w.allowDirect = true
+	if err := build(); err != nil || len(w.direct) != 3 {
+		t.Fatalf("expected three direct worksheets, got %d: %v", len(w.direct), err)
+	}
+	got, err := w.writeToBytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := writeExcelV2(input, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(unpackDirect(t, got), unpackDirect(t, want)) {
+		t.Fatal("renamed multi-sheet export differs from the stream writer")
+	}
+}
+
+func TestDirectSheetEligibility(t *testing.T) {
+	t.Setenv("PYFASTEXCEL_DISABLE_DIRECT", "")
+	t.Setenv("PYFASTEXCEL_SEQUENTIAL", "")
+	sheet := newStreamWriterSheet([]any{}, []any{})
+	sheet["GroupedRow"] = []any{}
+	sheet["GroupedCol"] = []any{}
+	w := ExcelWriter{
+		SheetOrder:    []any{"Summary", "Details"},
+		Content:       map[string]any{"Summary": sheet, "Details": sheet},
+		WireRowStream: make([]byte, 65536),
+	}
+	cfg := wireConfiguration{RowCounts: []int{1024, 1}, SheetOffsets: []int64{0, 65534}}
+	if !w.canStreamXML(cfg) {
+		t.Fatal("ordinary visible sheets should use direct output")
+	}
+	for key, value := range map[string]any{"SheetVisible": false, "Height": map[string]any{"1": 30}} {
+		prev := sheet[key]
+		sheet[key] = value
+		if w.canStreamXML(cfg) {
+			t.Fatalf("direct output would ignore %s", key)
+		}
+		sheet[key] = prev
+	}
+	w.SheetOrder[1] = "Sheet1"
+	if w.canStreamXML(cfg) {
+		t.Fatal("a displaced default sheet requires the stream writer")
+	}
+}
+
+func TestDirectRowsFallback(t *testing.T) {
+	w := ExcelWriter{WireStyleIDs: []int{0}}
+	for name, row := range map[string][]byte{
+		"missing row":   nil,
+		"missing cell":  {0x91},
+		"missing value": {0x91, 0x92},
+		"missing style": {0x91, 0x92, 1},
+		"unknown style": {0x91, 0x92, 1, 1},
+	} {
+		if err := w.directRows(io.Discard, directSheet{count: 1, rows: row}); !errors.Is(err, errUseStreamWriter) {
+			t.Errorf("%s: expected fallback, got %v", name, err)
+		}
+	}
+	for _, value := range []any{math.Inf(1), math.NaN(), strings.Repeat("a", 32768), string([]byte{0xff}), []int{1}} {
+		rows, err := msgpack.Marshal([]any{value})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.directRows(io.Discard, directSheet{count: 1, rows: rows, plain: true}); !errors.Is(err, errUseStreamWriter) {
+			t.Errorf("%T: expected fallback, got %v", value, err)
+		}
+	}
+}
+
+func TestDirectWriteFailure(t *testing.T) {
+	w := ExcelWriter{}
+	row, err := msgpack.Marshal([]any{strings.Repeat("a", 30000)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sheet := directSheet{count: 10, plain: true, rows: bytes.Repeat(row, 10)}
+	if err := w.directRows(failedDeflateOutput{}, sheet); !errors.Is(err, io.ErrClosedPipe) {
+		t.Fatalf("lost mid-sheet output error: %v", err)
+	}
+}
+
+type shortDeflateOutput struct{}
+
+func (shortDeflateOutput) Write([]byte) (int, error) { return 0, nil }
+
+func TestParallelDeflateShortTrailer(t *testing.T) {
+	w, err := newParallelDeflater(shortDeflateOutput{}, 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); !errors.Is(err, io.ErrShortWrite) {
+		t.Fatalf("lost trailer write error: %v", err)
+	}
+}
+
+func TestRejectNonBooleanLiteralMode(t *testing.T) {
+	input := newPFX2TestPayload(t, "StreamWriter", true, []any{[]any{"=1+1"}}, nil)
+	input = mutatePFX2TestMetadata(t, input, func(m map[string]any) {
+		m["_pyfastexcel_literal_strings"] = "false"
+	})
+	if _, err := WriteExcelV2(input); err == nil || !strings.Contains(err.Error(), "must be boolean") {
+		t.Fatalf("wrong literal mode error: %v", err)
+	}
 }

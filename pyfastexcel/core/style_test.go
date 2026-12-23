@@ -98,3 +98,29 @@ func TestCreateStyle(t *testing.T) {
 	}
 
 }
+
+func TestLegacyAlignmentAndEmptyGradient(t *testing.T) {
+	for input, expected := range map[string][2]string{
+		"top": {"", "top"}, "bottom": {"", "bottom"}, "middle": {"center", ""},
+	} {
+		alignment := getAlignmentStyle(map[string]any{"Horizontal": input})
+		if alignment.Horizontal != expected[0] || alignment.Vertical != expected[1] {
+			t.Errorf("wrong alignment for %q: %+v", input, alignment)
+		}
+	}
+	if fill := cellFillStyle(map[string]any{"Type": "gradient"}); fill.Type != "" {
+		t.Fatalf("colorless gradient must use the default fill: %v", fill)
+	}
+}
+
+func TestRejectInvalidAlignment(t *testing.T) {
+	f := excelize.NewFile()
+	defer f.Close()
+	for _, direction := range []string{"Horizontal", "Vertical"} {
+		style := testStyleDefinition("000000")
+		style["Alignment"] = map[string]any{direction: "unknown"}
+		if _, _, err := createStylesOrdered(f, map[string]any{"header": style}, []string{"header"}); err == nil {
+			t.Errorf("accepted invalid %s alignment", direction)
+		}
+	}
+}

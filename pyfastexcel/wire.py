@@ -33,11 +33,11 @@ class _CompactRows:
         # Never consume a one-shot iterator while probing the fast path.
         if type(values) not in (tuple, list, range) or type(styles) not in (str, tuple):
             return False
-        if type(styles) is tuple and len(values) != len(styles):
+        if isinstance(styles, tuple) and len(values) != len(styles):
             return False
         # A range is already an immutable snapshot. Materializing it here
         # would create a Python int object for every cell.
-        if type(values) is range:
+        if isinstance(values, range):
             snapshot = values
         else:
             snapshot = tuple(values)
@@ -54,7 +54,7 @@ class _CompactRows:
     def expand(self) -> list:
         result = []
         for values, styles, mutable in self.rows:
-            names = repeat(styles) if type(styles) is str else styles
+            names = repeat(styles) if isinstance(styles, str) else styles
             pairs = zip(values, names)
             result.append(list(pairs) if mutable else tuple(pairs))
         return result
@@ -212,13 +212,13 @@ def _encode_compact(rows, style_ids, encode_into, stream):
     for index, (values, names, _) in enumerate(rows.rows):
         if names is not previous:
             try:
-                if type(names) is str:
+                if isinstance(names, str):
                     ids = style_ids[names]
                 else:
                     ids = tuple(style_ids[name] for name in names)
             except (TypeError, KeyError):
                 # Keep public errors and JSON decisions in the original encoder.
-                seq = repeat(names) if type(names) is str else names
+                seq = repeat(names) if isinstance(names, str) else names
                 encoded = _encode_styled_row(zip(values, seq), style_ids)
                 encode_into(encoded, stream, -1)
                 continue
@@ -228,7 +228,7 @@ def _encode_compact(rows, style_ids, encode_into, stream):
                 values = _fast_no_style_row(values)
             except _RowNeedsCare:
                 values = _encode_no_style_row(values)
-        columns = repeat(ids) if type(ids) is int else ids
+        columns = repeat(ids) if isinstance(ids, int) else ids
         try:
             encode_into(tuple(zip(values, columns)), stream, -1)
         except OverflowError as exc:

@@ -257,3 +257,54 @@ def test_no_native_row_extension():
 
     assert 'pyfastexcel._pfx_rows' not in sys.modules
     assert not hasattr(wire, '_pfx_rows')
+
+
+def test_legacy_pending_pairs_and_subclasses():
+    class Price(float):
+        pass
+
+    class Column(str):
+        pass
+
+    w = Report()
+    w.row_append('discarded')
+    pending = [('kept', DEFAULT)]
+    w._row_list = pending
+    w.row_append(Price(1.25), Column('bold'))
+    w.row_append(float('inf'))
+    w.row_append(None)
+    w.create_row()
+    assert w.ws.data[0] is pending
+    assert pending == [
+        ('kept', DEFAULT),
+        (1.25, 'bold'),
+        (float('inf'), DEFAULT),
+        ('None', DEFAULT),
+    ]
+    w.append_row(range(2), style=('red', 'bold'))
+    assert w.ws.data[1] == ((0, 'red'), (1, 'bold'))
+    w.row_append_list([2], Column('red'), create_row=True)
+    assert w.ws.data[2] == ((2, 'red'),)
+
+
+def test_compact_uses_only_styles_referenced_by_cells():
+    w = Report()
+    w.append_row([], style='bold')
+    w.append_row([1], style='red')
+    payload = w._collect_export(compact=True)
+    del payload['style']['bold']
+    assert wire.encode_v2_payload(payload).startswith(b'PFX2')
+    del payload['style']['red']
+    with pytest.raises(ValueError, match="Style 'red' is not registered"):
+        wire.encode_v2_payload(payload)
+
+
+def test_compact_plain_override_matches_expanded_rows():
+    w = Report()
+    w.append_row([1], style='red')
+    payload = w._collect_export(compact=True)
+    sheet = payload['content']['Sheet1']
+    sheet['NoStyle'] = True
+    expected = w._build_export_data()
+    expected['content']['Sheet1']['NoStyle'] = True
+    assert wire.encode_payload(payload) == wire.encode_payload(expected)

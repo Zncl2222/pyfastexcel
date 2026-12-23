@@ -149,8 +149,8 @@ class StreamWriter(Workbook):
         style_type = type(style)
         if kwargs or style_type is not str or style not in self._validated_style_names:
             style = self._resolve_style(style, kwargs)
-            resolved_style_type = type(style)
-            if not kwargs and resolved_style_type is str:
+            style_type = type(style)
+            if not kwargs and style_type is str:
                 self._validated_style_names.add(style)
         kind = type(value)
         if kind is float:
@@ -162,7 +162,7 @@ class StreamWriter(Workbook):
                 value = float(value)
             elif not isinstance(value, (int, str)):
                 value = f'{value}'
-        if self._pending_pairs is None and type(style) is str:
+        if self._pending_pairs is None and style_type is str:
             self._pending_values.append(value)
             self._pending_styles.append(style)
         else:
@@ -189,10 +189,10 @@ class StreamWriter(Workbook):
         style_type = type(style)
         if kwargs or style_type is not str or style not in self._validated_style_names:
             style = self._resolve_style(style, kwargs)
-            resolved_style_type = type(style)
-            if not kwargs and resolved_style_type is str:
+            style_type = type(style)
+            if not kwargs and style_type is str:
                 self._validated_style_names.add(style)
-        if create_row and type(style) is str:
+        if create_row and style_type is str:
             storage = self.workbook[self.sheet]._storage
             if isinstance(storage, _CompactRows) and storage.stage(value, style):
                 return
@@ -269,18 +269,22 @@ class StreamWriter(Workbook):
         """Resolve one style per column to validated workbook-local names."""
         if styles is self._cached_columns:
             return styles
+        container_type = type(styles)
+        cacheable = container_type is tuple
         resolved = []
         for style in styles:
             style_type = type(style)
             if style_type is str and style in self._validated_style_names:
                 resolved.append(style)
                 continue
+            if style_type is not str:
+                cacheable = False
             name = self._resolve_style(style, {})
             name_type = type(name)
             if name_type is str:
                 self._validated_style_names.add(name)
             resolved.append(name)
-        if type(styles) is tuple and all(type(item) is str for item in styles):
+        if cacheable:
             # Cache only an immutable tuple of exact names. A list or a
             # CustomStyle can change between calls and must be resolved again.
             self._cached_columns = styles
@@ -299,7 +303,7 @@ class StreamWriter(Workbook):
         values: Iterable[Any],
         resolved: tuple[str, ...],
     ) -> tuple[tuple[Any, str], ...]:
-        if type(values) is range and len(values) == len(resolved):
+        if isinstance(values, range) and len(values) == len(resolved):
             return tuple(zip(values, resolved))
         normalized = [
             x if isinstance(x, (int, str)) else float(x) if isinstance(x, float) else f'{x}'

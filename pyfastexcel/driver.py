@@ -251,7 +251,8 @@ class ExcelDriver:
         self.protection = {}
 
     def set_formula_mode(self, mode: str) -> None:
-        """Use 'literal' for untrusted cell text or 'auto' for legacy formulas.
+        """
+        Use 'literal' for untrusted cell text or 'auto' for legacy formulas.
 
         This setting applies to all sheet data in this workbook at export.
         Chart references, validation rules and other configuration must still

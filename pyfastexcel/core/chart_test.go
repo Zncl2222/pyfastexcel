@@ -466,3 +466,17 @@ func TestAddChart(t *testing.T) {
 		t.Fatalf("close workbook: %v", err)
 	}
 }
+
+func TestMarkerBordersAndAxisTitle(t *testing.T) {
+	series := getSeriesStruct([]any{
+		map[string]any{"Line": map[string]any{"ShowMarkerLine": true}},
+		map[string]any{"Line": map[string]any{"ShowMarkerLine": false}},
+	})
+	if series[0].Marker.Border.Type != excelize.LineSolid || series[1].Marker.Border.Type != excelize.LineNone {
+		t.Fatal("marker border visibility did not survive chart conversion")
+	}
+	axis := getAxisStruct(map[string]any{"Title": []any{map[string]any{"Text": "時間"}}})
+	if parts := axis.Title.Paragraph; len(parts) != 1 || parts[0].Text != "時間" {
+		t.Fatalf("unexpected axis title: %v", parts)
+	}
+}

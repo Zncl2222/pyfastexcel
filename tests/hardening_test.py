@@ -4,17 +4,16 @@ from __future__ import annotations
 
 import io
 import os
-import subprocess
+import runpy
 import sys
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
-from xml.etree import ElementTree as ET
 
 import pytest
+from defusedxml.ElementTree import fromstring
 
-import pyfastexcel
 from pyfastexcel import StreamWriter, Workbook, driver
 from pyfastexcel.chart import Chart, ChartSeries
 from pyfastexcel.enums import ChartType
@@ -54,11 +53,13 @@ def test_literal_bulk_and_cache(tmp_path, monkeypatch, disabled):
     w.append_rows([['=1+2', 'x' * 70]] * 1040)
     data = w.read_lib_and_create_excel()
     assert read_xlsx(io.BytesIO(data)).active['A1'].data_type == 'f'
+    w.set_formula_mode('auto')
+    assert w.decoded_bytes is data
     w.set_formula_mode('literal')
     path = tmp_path / 'literal.xlsx'
     w.save(str(path))
     with zipfile.ZipFile(path) as z:
-        root = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
+        root = fromstring(z.read('xl/worksheets/sheet1.xml'))
         assert not root.findall('.//{*}f')
     sheet = read_xlsx(path).active
     assert sheet['A1040'].value == '=1+2'
@@ -77,7 +78,7 @@ def test_formula_mode_is_workbook_local():
         if literal:
             w.set_formula_mode('literal')
         with zipfile.ZipFile(io.BytesIO(w.read_lib_and_create_excel())) as z:
-            root = ET.fromstring(z.read('xl/worksheets/sheet1.xml'))
+            root = fromstring(z.read('xl/worksheets/sheet1.xml'))
             return len(root.findall('.//{*}f'))
 
     with ThreadPoolExecutor(4) as pool:
@@ -93,12 +94,15 @@ def test_formula_feature_check(monkeypatch):
     monkeypatch.setattr(w, '_read_lib', lambda _path: old)
     with pytest.raises(RuntimeError, match='lacks literal'):
         w.read_lib_and_create_excel()
+    old.SupportsLiteralStrings = lambda: 0
+    with pytest.raises(RuntimeError, match='lacks literal'):
+        w.read_lib_and_create_excel()
 
 
 def test_only_load_named_native_file(monkeypatch, tmp_path):
     w = Workbook()
     monkeypatch.setattr(driver, 'BASE_DIR', tmp_path)
-    monkeypatch.setattr(driver.ctypes, 'CDLL', lambda name: Path(name))
+    monkeypatch.setattr(driver.ctypes, 'CDLL', Path)
     ext = {'linux': '.so', 'win32': '.dll', 'darwin': '.dylib'}[sys.platform]
     name = 'pyfastexcel' + ext
     decoy = tmp_path / ('other' + ext)
@@ -183,24 +187,16 @@ def test_chart_types_generate_series():
         ws.add_chart('E' + str(1 + i * 20), [Chart(chart_type=kind, series=[series])])
     with zipfile.ZipFile(io.BytesIO(w.read_lib_and_create_excel())) as z:
         for i, kind in enumerate(ChartType, start=1):
-            chart = ET.fromstring(z.read(f'xl/charts/chart{i}.xml'))
+            chart = fromstring(z.read(f'xl/charts/chart{i}.xml'))
             assert chart.find('.//{*}ser') is not None, kind
             assert 'Sheet1!B2:B3' in [n.text for n in chart.findall('.//{*}f')], kind
 
 
 @pytest.mark.parametrize('script', ['example.py', 'examples/full_examples.py'])
-def test_public_examples(tmp_path, script):
+def test_public_examples(tmp_path, script, monkeypatch):
     root = Path(__file__).resolve().parents[1]
-    package = Path(pyfastexcel.__file__).resolve().parents[1]
-    env = os.environ.copy()
-    env['PYTHONPATH'] = str(package) + os.pathsep + env.get('PYTHONPATH', '')
-    subprocess.run(
-        [sys.executable, str(root / script)],
-        cwd=tmp_path,
-        env=env,
-        check=True,
-        timeout=90,
-    )
+    monkeypatch.chdir(tmp_path)
+    runpy.run_path(str(root / script), run_name='__main__')
     paths = sorted(tmp_path.glob('*.xlsx'))
     assert len(paths) == 2
     for path in paths:
@@ -208,7 +204,7 @@ def test_public_examples(tmp_path, script):
             assert z.testzip() is None
             for part in z.namelist():
                 if part.endswith(('.xml', '.rels', '.vml')):
-                    ET.fromstring(z.read(part))
+                    fromstring(z.read(part))
         wb = read_xlsx(path)
         if script == 'example.py':
             assert len(wb.worksheets) == (2 if 'stream' in path.name else 1)
@@ -248,7 +244,7 @@ def test_structure_protection_metadata(monkeypatch, wire):
     w.protect_workbook('SHA-512', 'example-only', lock_structure=True)
     with zipfile.ZipFile(io.BytesIO(w.read_lib_and_create_excel())) as z:
         xml = z.read('xl/workbook.xml')
-        meta = ET.fromstring(xml).find('{*}workbookProtection')
+        meta = fromstring(xml).find('{*}workbookProtection')
         assert meta is not None and meta.get('lockStructure') in ('true', '1')
         assert meta.get('workbookAlgorithmName') == 'SHA-512'
         assert meta.get('workbookHashValue') and meta.get('workbookSaltValue')
@@ -263,9 +259,13 @@ def test_range_rejected_before_padding(monkeypatch):
     with pytest.raises(ValueError):
         ws['B5:E10'] = [['x']]
     with pytest.raises(ValueError):
-        ws['A0:B2']
+        _ = ws['A0:B2']
     with pytest.raises(ValueError):
         ws['D1:B2'] = [[1]]
+    with pytest.raises(ValueError, match='Too many columns'):
+        ws[0] = [1] * (ws.MAX_COL + 1)
+    with pytest.raises(ValueError, match='outside Excel'):
+        ws._expand_row_and_cols(ws.MAX_ROW, 0)
     monkeypatch.setenv('PYFASTEXCEL_MAX_PREALLOC_CELLS', '6')
     with pytest.raises(ValueError):
         ws['C2:D3'] = [[1, 2], [3, 4]]
