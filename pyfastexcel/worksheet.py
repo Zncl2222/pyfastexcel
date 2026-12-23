@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 from typing import Any, List, Literal, Optional, overload
 
 from pydantic import validate_call as pydantic_validate_call
@@ -119,7 +120,14 @@ class WorkSheetBase:
                 int,
             ):
                 raise TypeError('n_rows and n_cols must be integers.')
-            self._data = [[None] * pre_allocate['n_cols'] for _ in range(pre_allocate['n_rows'])]
+            height, width = pre_allocate['n_rows'], pre_allocate['n_cols']
+            if not 0 <= height <= self.MAX_ROW or not 0 <= width <= self.MAX_COL:
+                raise ValueError('Pre-allocation dimensions outside Excel limits.')
+            # Only dense pre-allocation is capped. Streaming is independent.
+            budget = int(os.getenv('PYFASTEXCEL_MAX_PREALLOC_CELLS', '67108864'))
+            if budget < 1 or width * height > budget:
+                raise ValueError('Pre-allocation exceeds PYFASTEXCEL_MAX_PREALLOC_CELLS.')
+            self._data = [[None] * width for _ in range(height)]
 
         if plain_data is not None:
             if not isinstance(plain_data, list) or any(
@@ -174,36 +182,32 @@ class WorkSheetBase:
         col = target[1]
         if not isinstance(row, int) or not isinstance(col, int):
             raise TypeError('Target should be a list of integers.')
-        if row < 0 or row > self.MAX_ROW:
+        if row < 0 or row >= self.MAX_ROW:
             raise ValueError(f'Invalid row index: {row}')
-        if col < 0 or col > self.MAX_COL:
+        if col < 0 or col >= self.MAX_COL:
             raise ValueError(f'Invalid column index: {col}')
         self._data[row][col] = (self._data[row][col][0], style)
 
     def _expand_row_and_cols(self, target_row: int, target_col: int) -> None:
-        data_row_len = len(self._data)
-        d = ()
-        if data_row_len == 0:
-            self._data.append([d])
-            data_row_len = 1
-        data_col_len = len(self._data[0])
-
-        if data_row_len > target_row and len(self._data[target_row]) > target_col:
-            return
-
-        # Case when the memory space of self._data row is enough
-        # but the memory space of the target_col is not enough
-        if data_row_len > target_row:
-            if data_col_len <= target_col:
-                self._data[target_row].extend(
-                    [d for _ in range(target_col + 1 - data_col_len)],
-                )
-        else:
-            current_row = max(data_row_len, target_row + 1)
-            current_col = max(data_col_len, target_col + 1)
-            self._data.extend(
-                [[d for _ in range(current_col)] for _ in range(current_row - data_row_len)],
-            )
+        if not 0 <= target_row < self.MAX_ROW or not -1 <= target_col < self.MAX_COL:
+            raise ValueError('Cell outside Excel worksheet limits.')
+        rows = self._data
+        width = target_col + 1
+        if not rows:
+            rows.append([()])
+        if target_row >= len(rows):
+            count = target_row + 1 - len(rows)
+            columns = max(width, len(rows[0]))
+            # A distant single-cell edit must not allocate its full bounding
+            # rectangle. Keep the small-sheet padding layout where possible.
+            if count * columns > 1_048_576:
+                rows.extend([] for _ in range(count - 1))
+                rows.append([()] * columns)
+            else:
+                rows.extend([()] * columns for _ in range(count))
+        row = rows[target_row]
+        if len(row) < width:
+            row.extend([()] * (width - len(row)))
 
     def _transfer_to_dict(self) -> dict[str, Any]:
         self._sheet = self._sheet_mapping(self._data)
@@ -319,57 +323,57 @@ class WorkSheetBase:
             raise TypeError('Key should be a string or slice.')
 
     def _get_cell_by_slice(self, cell_slice: slice) -> list[tuple]:
-        start_column, start_row = _separate_alpha_numeric(cell_slice.start)
-        end_column, end_row = _separate_alpha_numeric(cell_slice.stop)
-        start_column = column_to_index(start_column)
-        end_column = column_to_index(end_column)
-
-        if start_row == end_row:
-            return self._data[start_row - 1]
-
-        return [row[start_column - 1 : end_column] for row in self._data[start_row - 1 : end_row]]
+        start_row, start_col, stop_row, stop_col = self._extract_slice_indices(cell_slice)
+        if start_row == stop_row:
+            # The historical one-row getter returns the entire stored row.
+            return self._data[start_row]
+        return [row[start_col : stop_col + 1] for row in self._data[start_row : stop_row + 1]]
 
     def _get_cell_by_location(self, key: str) -> tuple:
         row, col = cell_reference_to_index(key)
         return self._data[row][col]
 
     def _extract_slice_indices(self, cell_slice: slice) -> tuple[int, int, int, int]:
-        _, start_row = _separate_alpha_numeric(cell_slice.start)
-        _, stop_row = _separate_alpha_numeric(cell_slice.stop)
         start_row, start_col = cell_reference_to_index(cell_slice.start)
         stop_row, stop_col = cell_reference_to_index(cell_slice.stop)
-        self._expand_row_and_cols(max(start_row, stop_row), stop_col)
+        if start_row > stop_row or start_col > stop_col:
+            raise ValueError('Reversed cell range.')
         return start_row, start_col, stop_row, stop_col
 
     def _set_cell_by_slice(self, cell_slice: slice, value: Any) -> None:
         start_row, start_col, stop_row, stop_col = self._extract_slice_indices(cell_slice)
 
+        # Validate the complete shape before expanding, even for the last row.
+        width = stop_col - start_col + 1
+        height = stop_row - start_row + 1
+        nested = len(value) > 0 and isinstance(value[0], list)
+        if nested:
+            if len(value) != height:
+                raise ValueError('The row count does not match the target slice.')
+            if any(not isinstance(row, list) or len(row) != width for row in value):
+                raise ValueError('The column count does not match the target slice.')
+        elif len(value) != width or height > len(value):
+            raise ValueError('The supplied data does not match the target slice.')
+
+        # A dense slice can implicitly pad to its rightmost column on every row.
+        budget = int(os.getenv('PYFASTEXCEL_MAX_PREALLOC_CELLS', '67108864'))
+        if height * (stop_col + 1) > budget:
+            raise ValueError('Slice exceeds PYFASTEXCEL_MAX_PREALLOC_CELLS.')
+        self._expand_row_and_cols(stop_row, stop_col)
         for i, row in enumerate(range(start_row, stop_row + 1)):
-            if not isinstance(value[i], list):
-                if len(value) != (stop_col - start_col + 1):
-                    raise ValueError(
-                        'The column-shape of the given value is not consistent to the target slice.'
-                    )
-                for idx, col in enumerate(range(start_col, stop_col + 1)):
-                    val = self._validate_value_and_set_default(value[idx])
-                    self._data[row][col] = val
-            else:
-                if len(value[i]) != (stop_col - start_col + 1):
-                    raise ValueError(
-                        f'The column-shape in row {i} is not consistent to the target slice.'
-                    )
-                if len(value) != stop_row - start_row + 1:
-                    raise ValueError(
-                        'The row-shape of the given value is not consistnet to the target slice.'
-                    )
-                val = [self._validate_value_and_set_default(v) for v in value[i]]
-                self._data[row][start_col : stop_col + 1] = val
+            self._expand_row_and_cols(row, stop_col)
+            source = value[i] if nested else value
+            self._data[row][start_col : stop_col + 1] = [
+                self._validate_value_and_set_default(v) for v in source
+            ]
 
     def _set_row_by_index(self, row: int, value: Any) -> None:
         if row < 0 or row > self.MAX_ROW - 1:
             raise ValueError(f'Invalid row index: {row}')
         if not isinstance(value, list):
             raise ValueError('Value should be a list.')
+        if len(value) > self.MAX_COL:
+            raise ValueError('Too many columns for Excel.')
         value = [self._validate_value_and_set_default(v) for v in value]
         self._expand_row_and_cols(row, len(value) - 1)
         self._data[row] = value
@@ -415,6 +419,9 @@ class WorkSheet(WorkSheetBase):
             raise ValueError(f'Invalid row index: {row}')
         if column < 1 or column > self.MAX_COL:
             raise ValueError(f'Invalid column index: {column}')
+        # Public cell() coordinates start at 1. Stored rows start at 0.
+        row -= 1
+        column -= 1
         try:
             self._data[row][column] = value
         except IndexError:

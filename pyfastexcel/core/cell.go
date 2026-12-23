@@ -26,6 +26,10 @@ import (
 //   - Otherwise, the cell is created with the string value and the style ID.
 //   - For any other type, the cell is created with the value and the style ID.
 func createCell(v []interface{}, styles map[string]int) (excelize.Cell, error) {
+	return createCellWithPolicy(v, styles, false)
+}
+
+func createCellWithPolicy(v []interface{}, styles map[string]int, literal bool) (excelize.Cell, error) {
 	if len(v) == 0 {
 		styleID := styles["DEFAULT_STYLE"]
 		return excelize.Cell{StyleID: styleID, Value: ""}, nil
@@ -43,7 +47,7 @@ func createCell(v []interface{}, styles map[string]int) (excelize.Cell, error) {
 	}
 	switch value := v[0].(type) {
 	case string:
-		if strings.HasPrefix(value, "=") {
+		if !literal && strings.HasPrefix(value, "=") {
 			return excelize.Cell{StyleID: styleID, Formula: normalizeFormula(value)}, nil
 		}
 		return excelize.Cell{StyleID: styleID, Value: value}, nil

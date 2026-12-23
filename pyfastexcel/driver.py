@@ -150,6 +150,8 @@ class NativeExcelClient:  # noqa: D203
             self._free(output_pointer, debug=self.debug)
 
     def export_to_file(self, payload: bytes, path: str, ignore_go_panic: int) -> None:
+        if b'\x00' in os.fsencode(path):
+            raise ValueError('embedded null byte')
         if self.export_to_file_v2 is None:
             raise RuntimeError('Direct file export is not supported by this native library.')
         _mark_native_export_started()
@@ -245,7 +247,33 @@ class ExcelDriver:
         self.sheet = 'Sheet1'
         self._sheet_list = tuple(['Sheet1'])
         self._last_export = {}
+        self._literal_strings = False
         self.protection = {}
+
+    def set_formula_mode(self, mode: str) -> None:
+        """Use 'literal' for untrusted cell text or 'auto' for legacy formulas.
+
+        This setting applies to all sheet data in this workbook at export.
+        Chart references, validation rules and other configuration must still
+        come from trusted code. It does not change the original Python values.
+        """
+        if mode not in ('auto', 'literal'):
+            raise ValueError("mode must be 'auto' or 'literal'")
+        literal = mode == 'literal'
+        if literal != self._literal_strings:
+            # save() otherwise reuses an earlier bytes export verbatim.
+            self.__dict__.pop('decoded_bytes', None)
+            self._literal_strings = literal
+
+    def _export_for_native(self, native: NativeExcelClient) -> dict[str, Any]:
+        if self._literal_strings:
+            feature = getattr(native.library, 'SupportsLiteralStrings', None)
+            if feature is None:
+                raise RuntimeError('Native library lacks literal cell support.')
+            native._set_signature(feature, [], ctypes.c_int64)
+            if feature() != 1:
+                raise RuntimeError('Native library lacks literal cell support.')
+        return self._collect_export(compact=True)
 
     @property
     def sheet_list(self):
@@ -280,7 +308,11 @@ class ExcelDriver:
             self.read_lib_and_create_excel()
 
         if isinstance(file_or_path, str):
-            with open(file_or_path, 'wb') as file:
+            # Match direct Go exports. Only restrict newly created files.
+            def private_output(path, flags):
+                return os.open(path, flags, 0o600)
+
+            with open(file_or_path, 'wb', opener=private_output) as file:
                 file.write(self.decoded_bytes)
         else:
             file_or_path.write(self.decoded_bytes)
@@ -307,7 +339,7 @@ class ExcelDriver:
         """
         catch_panic = 0 if ignore_go_panic is False else 1
         native = NativeExcelClient(self._read_lib(lib_path), debug=self.DEBUG)
-        export_data = self._collect_export(compact=True)
+        export_data = self._export_for_native(native)
         payload = encode_payload(export_data, force_json=not native.supports_v2_export)
         self.decoded_bytes = native.export_bytes(payload, catch_panic)
         return self.decoded_bytes
@@ -318,7 +350,7 @@ class ExcelDriver:
             return False
 
         catch_panic = 0 if ignore_go_panic is False else 1
-        export_data = self._collect_export(compact=True)
+        export_data = self._export_for_native(native)
         payload = encode_payload(export_data)
         native.export_to_file(payload, path, catch_panic)
         return True
@@ -352,13 +384,16 @@ class ExcelDriver:
             else item
             for name, item in workbook_data.items()
         }
-        return {
+        payload = {
             'content': workbook_data,
             'file_props': self.file_props,
             'style': self.style._style_map,
             'protection': self.protection,
             'sheet_order': self._sheet_list,
         }
+        if self._literal_strings:
+            payload['_pyfastexcel_literal_strings'] = True
+        return payload
 
     @property
     def _dict_wb(self):
@@ -378,19 +413,25 @@ class ExcelDriver:
             ctypes.CDLL: The library object.
         """
         if lib_path is None:
-            if sys.platform.startswith('linux'):
-                lib_path = str(list(BASE_DIR.glob('**/*.so'))[0])
-            elif sys.platform.startswith('win32'):
-                lib_path = str(list(BASE_DIR.glob('**/*.dll'))[0])
-            elif sys.platform.startswith('darwin'):
-                lib_path = str(list(BASE_DIR.glob('**/*.dylib'))[0])
-
-        # On macOS, there is no winmode parameter, so we should not pass it
-        if sys.platform.startswith('win32') or sys.platform.startswith('linux'):
-            lib = ctypes.CDLL(lib_path, winmode=0)
+            extensions = {'linux': '.so', 'win32': '.dll', 'darwin': '.dylib'}
+            try:
+                suffix = extensions[sys.platform]
+            except KeyError as exc:
+                raise OSError(f'Unsupported native platform: {sys.platform}') from exc
+            # Never glob for the first shared object in a package or its children.
+            root = BASE_DIR.resolve(strict=True)
+            candidate = root / ('pyfastexcel' + suffix)
+            if candidate.is_symlink() or not candidate.is_file():
+                raise OSError(f'Expected a regular native library at {candidate}')
+            lib_path = str(candidate)
         else:
-            lib = ctypes.CDLL(lib_path)
-        return lib
+            # Caller-supplied custom libraries must be trusted. Bind a filename
+            # to a concrete path rather than searching system library paths.
+            if not os.fspath(lib_path) or b'\x00' in os.fsencode(lib_path):
+                raise ValueError('Invalid native library path')
+            lib_path = os.path.abspath(lib_path)
+        # Use the default secure LoadLibraryEx flags on Windows.
+        return ctypes.CDLL(lib_path)
 
     def _get_default_file_props(self) -> dict[str, str]:
         now = datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')

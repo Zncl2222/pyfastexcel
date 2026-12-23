@@ -1,4 +1,5 @@
 """Exercise old mutation and export semantics as well as the Go fast path."""
+
 from __future__ import annotations
 
 import io
@@ -52,7 +53,7 @@ def test_plan_cache_is_immutable_and_overrides_are_visible():
     assert [r[0][1] for r in w.ws.data] == ['blue', 'blue', 'blue', 'red']
 
 
-@pytest.mark.parametrize('value', [2**64, -(2**63)-1, float('inf'), float('nan')])
+@pytest.mark.parametrize('value', [2**64, -(2**63) - 1, float('inf'), float('nan')])
 def test_numeric_fallback_only_when_needed(value):
     w = Report()
     for number in (1, value, 3):

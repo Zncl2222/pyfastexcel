@@ -1,5 +1,10 @@
 # Benchmark
 
+The plotting scripts use a separate `plots` dependency group on Python 3.11
+or newer. This keeps Matplotlib and Pillow out of library and default test
+installs. Use a trusted local data set for plots. The non-plotting
+`perf_memory.py` benchmark also works on Python 3.10.
+
 The following results show the performance comparison between `pyfastexcel` and `openpyxl` when writing a data to an Excel file in different scenario.
 
 ## Performance and memory regression benchmark
@@ -95,10 +100,10 @@ every non-baseline report annotated by its percentage change against the first.
 
 ```bash
 # Auto-discover and plot every report in benchmark/results (oldest first).
-uv run python benchmark/plot_perf.py
+uv run --group plots python benchmark/plot_perf.py
 
 # Pick specific reports and label them; writes to the given PNG.
-uv run python benchmark/plot_perf.py \
+uv run --group plots python benchmark/plot_perf.py \
   results/2026-07-16-stage-a-baseline.json \
   results/2026-07-16-stage-a-pfx2.json \
   --label "v1 baseline" "v2 pfx2" --output results/perf-compare.png
@@ -113,8 +118,8 @@ overwrites earlier numbers. The OS label is auto-detected; override it with
 `--os-name`.
 
 ```bash
-uv run python benchmark/benchmark.py                       # auto-detect OS
-uv run python benchmark/benchmark.py --os-name Windows11 --repeat 5
+uv run --group plots python benchmark/benchmark.py                       # auto-detect OS
+uv run --group plots python benchmark/benchmark.py --os-name Windows11 --repeat 5
 ```
 
 - [Windows11](#benchmark-result-windows-11)

@@ -22,6 +22,10 @@ func getPivotTableField(field interface{}) []excelize.PivotTableField {
 	for _, f := range field.([]interface{}) {
 		pivotTableField := excelize.PivotTableField{}
 		setField(&pivotTableField, f.(map[string]interface{}), fieldMappings)
+		// Older input may provide just Name for a source column.
+		if pivotTableField.Data == "" && pivotTableField.Name != "" {
+			pivotTableField.Data = pivotTableField.Name
+		}
 		pivotTableFields = append(pivotTableFields, pivotTableField)
 	}
 	return pivotTableFields

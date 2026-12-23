@@ -17,17 +17,14 @@ endif
 
 GO_SOURCE := pyfastexcel.go
 GO_SOURCES := $(GO_SOURCE) $(filter-out %_test.go,$(wildcard pyfastexcel/core/*.go))
-CGO_FLAGS := -buildmode=c-shared
+CGO_FLAGS := -buildmode=c-shared -trimpath
 SHARED_LIBRARY := $(TARGET_FOLDER)/$(SHARED_LIBRARY_NAME)
 CLEAN_CMD := rm -f $(SHARED_LIBRARY)
 
-# FASTZIP=1 (default) compiles the optional klauspost/compress DEFLATE path
-# (activated at runtime by PYFASTEXCEL_ZIP_LEVEL). It needs -checklinkname=0
-# because core/fastzip_enabled.go substitutes the archive/zip compressor via
-# go:linkname. Build with FASTZIP=0 to produce a pure-stdlib library.
+# FASTZIP=1 allows per-archive DEFLATE via excelize.File.SetZipWriter.
 FASTZIP ?= 1
 ifeq ($(FASTZIP),1)
-    GO_BUILD_EXTRA := -tags pfx_fastzip -ldflags=-checklinkname=0
+    GO_BUILD_EXTRA := -tags pfx_fastzip
 else
     GO_BUILD_EXTRA :=
 endif

@@ -60,7 +60,7 @@ def set_style(wb: Workbook):
     green_font = CustomStyle(font_color='00FF00')
     bold_font = CustomStyle(font_bold=True, font_size=30)
     black_fill = CustomStyle(fill_color='000000')
-    ali_horizontal_top = CustomStyle(ali_horizontal='top')
+    ali_vertical_top = CustomStyle(ali_vertical='top')
     ali_horizontal_right = CustomStyle(ali_horizontal='right')
     border_style = CustomStyle(
         border_style_left='thin',
@@ -81,7 +81,7 @@ def set_style(wb: Workbook):
     ws.set_style('A1', red_font)
     ws.set_style('B1', green_font)
     ws.set_style('A2', bold_font)
-    ws.set_style('B2', ali_horizontal_top)
+    ws.set_style('B2', ali_vertical_top)
     ws.set_style('C2', ali_horizontal_right)
     ws.set_style('D2', italic_font)
     ws.set_style('A3', border_style)

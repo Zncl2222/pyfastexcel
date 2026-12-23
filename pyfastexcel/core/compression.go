@@ -1,26 +1,26 @@
 package core
 
 import (
+	"archive/zip"
 	"fmt"
+	"io"
 	"os"
 	"strconv"
 	"sync"
+
+	"github.com/xuri/excelize/v2"
 )
 
-// zipLevelEnvVar selects the DEFLATE speed/size trade-off for workbook
-// output. Unset keeps the Go standard library compressor at level 5. Large
-// direct sheets may restart its dictionary once per MiB. Levels 1-9
-// switch to klauspost/compress: level 1 is fastest, level 9 is smallest;
-// level 6 compresses the reference 1.5M-cell workload about 3x faster than
-// the standard library for roughly 20% larger files.
+// Unset uses the standard library. Large direct worksheets may use
+// parallel level-7 DEFLATE with a fresh dictionary per MiB. A setting
+// from 1 through 9 selects klauspost/compress in a fast-zip build.
 const zipLevelEnvVar = "PYFASTEXCEL_ZIP_LEVEL"
 
 var configureZipOnce sync.Once
-var customZipLevel bool
+var customCompressor zip.Compressor
 
 // configureZipCompression applies PYFASTEXCEL_ZIP_LEVEL once per process.
-// Registration happens before any workbook bytes are produced, and the
-// underlying registry swap is atomic, so concurrent exports are safe.
+// Only a factory is shared. Writers and compressors belong to a single ZIP.
 func configureZipCompression() {
 	configureZipOnce.Do(func() {
 		raw := os.Getenv(zipLevelEnvVar)
@@ -45,7 +45,23 @@ func configureZipCompression() {
 			)
 			return
 		}
-		setFastZipLevel(level)
-		customZipLevel = true
+		customCompressor = fastZipCompressor(level)
 	})
+}
+
+// Never replace archive/zip's process-wide registry or disable linker checks.
+func workbookZip(w io.Writer) *zip.Writer {
+	out := zip.NewWriter(w)
+	if customCompressor != nil {
+		out.RegisterCompressor(zip.Deflate, customCompressor)
+	}
+	return out
+}
+
+func newWorkbookFile() *excelize.File {
+	f := excelize.NewFile()
+	if customCompressor != nil {
+		f.SetZipWriter(func(w io.Writer) excelize.ZipWriter { return workbookZip(w) })
+	}
+	return f
 }

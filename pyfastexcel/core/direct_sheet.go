@@ -110,12 +110,12 @@ func (ew *ExcelWriter) streamXML(output io.Writer) (err error) {
 	if err != nil {
 		return err
 	}
-	dst := zip.NewWriter(output)
+	dst := workbookZip(output)
 	defer func() { err = errors.Join(err, dst.Close()) }()
 	// Only the worksheet members use Create. The template's other
 	// members use Copy and retain their original compressed bytes.
 	workers := min(3, runtime.GOMAXPROCS(0)-1)
-	if workers >= 2 && !customZipLevel && os.Getenv("PYFASTEXCEL_SERIAL_ZIP") == "" && len(ew.WireRowStream) >= 1<<20 {
+	if workers >= 2 && customCompressor == nil && os.Getenv("PYFASTEXCEL_SERIAL_ZIP") == "" && len(ew.WireRowStream) >= 1<<20 {
 		dst.RegisterCompressor(zip.Deflate, func(out io.Writer) (io.WriteCloser, error) {
 			return newParallelDeflater(out, workers)
 		})
@@ -248,7 +248,7 @@ func (ew *ExcelWriter) directRows(out io.Writer, sheet directSheet) error {
 			buf = append(buf, nr...)
 			buf = append(buf, '"')
 			buf = append(buf, style...)
-			buf, err = cell.appendTo(buf, !sheet.plain)
+			buf, err = cell.appendTo(buf, !sheet.plain && !ew.literalStrings)
 			if err != nil {
 				return err
 			}
@@ -331,6 +331,8 @@ func (v *scalarXML) appendTo(buf []byte, styled bool) ([]byte, error) {
 	return append(buf, `</v></c>`...), nil
 }
 
+func xmlSpace(b byte) bool { return b == ' ' || b == '\n' || b == '\t' || b == '\r' }
+
 func (v *scalarXML) appendText(buf []byte, styled bool) ([]byte, error) {
 	text := v.text
 	formula := styled && len(text) > 0 && text[0] == '='
@@ -342,6 +344,8 @@ func (v *scalarXML) appendText(buf []byte, styled bool) ([]byte, error) {
 	} else if bytes.Contains(text, []byte("_x")) {
 		return nil, errUseStreamWriter
 	}
+	// Excelize 2.11 checks boundary whitespace before XML escaping.
+	preserve := len(text) != 0 && (xmlSpace(text[0]) || xmlSpace(text[len(text)-1]))
 	if !utf8.Valid(text) {
 		return nil, errUseStreamWriter
 	}
@@ -371,7 +375,7 @@ func (v *scalarXML) appendText(buf []byte, styled bool) ([]byte, error) {
 		return append(buf, `</f></c>`...), nil
 	}
 	buf = append(buf, ` t="inlineStr"><is><t`...)
-	if len(text) > 0 && (text[0] <= ' ' || text[len(text)-1] <= ' ') {
+	if preserve {
 		buf = append(buf, ` xml:space="preserve"`...)
 	}
 	buf = append(buf, '>')

@@ -1,6 +1,7 @@
 package core
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/xuri/excelize/v2"
@@ -13,13 +14,13 @@ func TestGetLineStyle(t *testing.T) {
 		"Width":  2.0,
 	}
 
-	expected := excelize.ChartLine{
-		Type:   excelize.ChartLineSolid,
+	expected := excelize.LineOptions{
+		Type:   excelize.LineSolid,
 		Smooth: true,
 		Width:  2.0,
 	}
 	result := getLineStyle(lineData)
-	if result != expected {
+	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("getLineStyle() = %v, want %v", result, expected)
 	}
 }
@@ -63,7 +64,7 @@ func TestGetSeriesStruct(t *testing.T) {
 			Values:     "B1:B10",
 			Sizes:      "C1:C10",
 			Fill:       excelize.Fill{Color: []string{"0000FF"}},
-			Line:       excelize.ChartLine{Type: excelize.ChartLineSolid, Width: 1.0},
+			Line:       excelize.LineOptions{Type: excelize.LineSolid, Width: 1.0},
 			Marker:     excelize.ChartMarker{Symbol: "square", Size: 5},
 		},
 	}
@@ -342,8 +343,8 @@ func TestGetBorderStruct(t *testing.T) {
 		"Width":  2.5,
 	}
 
-	expected := excelize.ChartLine{
-		Type:   excelize.ChartLineSolid,
+	expected := excelize.LineOptions{
+		Type:   excelize.LineSolid,
 		Smooth: true,
 		Width:  2.5,
 	}

@@ -8,7 +8,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -101,64 +100,34 @@ func writeExcelV2ToFile(payload []byte, path string, direct bool) (err error) {
 	if err = build(); err != nil {
 		return err
 	}
-	temporaryPath, err := writer.writeToTemporary(path)
+	// Keep the private file open for the entire export. Reopening the
+	// temporary pathname would require trusting a second directory lookup.
+	temporary, err := os.CreateTemp("", "pyfastexcel-*.tmp")
 	if err != nil {
-		return err
+		return fmt.Errorf("create temporary output for %q: %w", path, err)
 	}
 	defer func() {
-		if removeErr := os.Remove(temporaryPath); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+		err = errors.Join(err, temporary.Close())
+		if removeErr := os.Remove(temporary.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
 			err = errors.Join(err, fmt.Errorf("remove temporary output: %w", removeErr))
 		}
 	}()
 
+	if err = writer.writeTo(temporary); err != nil {
+		return err
+	}
 	writerOpen = false
-	if err := writer.File.Close(); err != nil {
+	if err = writer.File.Close(); err != nil {
 		return fmt.Errorf("close generated workbook: %w", err)
 	}
-	return copyTemporaryWorkbook(temporaryPath, path)
+	if _, err = temporary.Seek(0, io.SeekStart); err != nil {
+		return fmt.Errorf("rewind temporary output: %w", err)
+	}
+	return copyTemporaryWorkbook(temporary, path)
 }
 
-func (ew *ExcelWriter) writeToTemporary(path string) (temporaryPath string, err error) {
-	temporary, err := os.CreateTemp("", "pyfastexcel-*.tmp")
-	if err != nil {
-		return "", fmt.Errorf("create temporary output for %q: %w", path, err)
-	}
-	temporaryPath = temporary.Name()
-	temporaryOpen := true
-	keepTemporary := false
-	defer func() {
-		if temporaryOpen {
-			err = errors.Join(err, temporary.Close())
-		}
-		if !keepTemporary {
-			if removeErr := os.Remove(temporary.Name()); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
-				err = errors.Join(err, fmt.Errorf("remove temporary output: %w", removeErr))
-			}
-		}
-	}()
-
-	if writeErr := ew.writeTo(temporary); writeErr != nil {
-		return "", writeErr
-	}
-	closeErr := temporary.Close()
-	temporaryOpen = false
-	if closeErr != nil {
-		return "", fmt.Errorf("close temporary output: %w", closeErr)
-	}
-	keepTemporary = true
-	return temporaryPath, nil
-}
-
-func copyTemporaryWorkbook(temporaryPath, path string) (err error) {
-	input, err := os.Open(temporaryPath)
-	if err != nil {
-		return fmt.Errorf("reopen temporary output: %w", err)
-	}
-	defer func() {
-		err = errors.Join(err, input.Close())
-	}()
-
-	output, err := os.OpenFile(filepath.Clean(path), os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
+func copyTemporaryWorkbook(input *os.File, path string) (err error) {
+	output, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0o600)
 	if err != nil {
 		return fmt.Errorf("open output file %q: %w", path, err)
 	}
@@ -798,7 +767,7 @@ func (ew *ExcelWriter) decodeWireCell(decoder *msgpack.Decoder) (interface{}, er
 		)
 	}
 	styleID := ew.WireStyleIDs[wireStyleID]
-	if stringValue, ok := value.(string); ok && strings.HasPrefix(stringValue, "=") {
+	if stringValue, ok := value.(string); ok && !ew.literalStrings && strings.HasPrefix(stringValue, "=") {
 		return excelize.Cell{StyleID: styleID, Formula: normalizeFormula(stringValue)}, nil
 	}
 	return excelize.Cell{StyleID: styleID, Value: value}, nil

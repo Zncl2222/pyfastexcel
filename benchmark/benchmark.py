@@ -6,9 +6,9 @@ horizontal-bar chart per case.  Each run also writes a structured JSON result to
 overwrites earlier numbers; historical PNGs are likewise left untouched.
 
 Usage:
-    uv run python benchmark/benchmark.py                       # auto-detect OS
-    uv run python benchmark/benchmark.py --os-name Windows11   # override label
-    uv run python benchmark/benchmark.py --repeat 3
+    uv run --group plots python benchmark/benchmark.py                       # auto-detect OS
+    uv run --group plots python benchmark/benchmark.py --os-name Windows11   # override label
+    uv run --group plots python benchmark/benchmark.py --repeat 3
 """
 
 from __future__ import annotations
@@ -101,15 +101,16 @@ def write_excel_with_pyfastexcel_with_double_for_loop() -> None:
     ws[0] = list(data[0].keys())
     for i, record in enumerate(data):
         for j, (_, value) in enumerate(record.items()):
-            col = index_to_column(j + 2)
-            ws[f'{col}{i}'] = value
+            col = index_to_column(j + 1)
+            ws[f'{col}{i + 2}'] = value
     wb.save('pyfastexcel_double_for_loop.xlsx')
 
 
 def write_excel_with_pyfastexcel_with_row() -> None:
     wb = PyFastExcelWorkbook()
     ws = wb['Sheet1']
-    for i, record in enumerate(data):
+    ws[0] = list(data[0].keys())
+    for i, record in enumerate(data, start=1):
         ws[i] = list(record.values())
     wb.save('pyfastexcel_by_row.xlsx')
 
@@ -139,7 +140,7 @@ def write_excel_with_stream_writer() -> None:
 
 def write_excel_with_openpyxl_normal_wb() -> None:
     wb = OpenpyxlWorkbook()
-    ws = wb.create_sheet()
+    ws = wb.active
     ws.append(list(data[0].keys()))
     for record in data:
         ws.append(list(record.values()))
@@ -168,7 +169,7 @@ def run_test_case(test_case_name, test_case_func, repeat=5, number=1):
         benchmark += f'Test {i + 1}: {time} s\n'
 
     mean = statistics.mean(results)
-    std_dev = statistics.stdev(results)
+    std_dev = statistics.stdev(results) if len(results) > 1 else 0.0
     max_val = max(results)
     min_val = min(results)
     benchmark += f'Mean: {mean} s\nMax: {max_val} s\nMin: {min_val} s\nStd: {std_dev} s\n'

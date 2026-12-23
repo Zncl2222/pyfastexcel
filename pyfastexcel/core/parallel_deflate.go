@@ -39,7 +39,9 @@ type parallelDeflater struct {
 func newParallelDeflater(out io.Writer, workers int) (*parallelDeflater, error) {
 	w := &parallelDeflater{out: out}
 	for i := 0; i < workers; i++ {
-		enc, err := flate.NewWriter(io.Discard, 5)
+		// Go 1.27 uses a faster, lower-ratio codec for levels 1-6.
+		// Level 7 keeps repetitive XLSX rows close to their previous size.
+		enc, err := flate.NewWriter(io.Discard, 7)
 		if err != nil {
 			return nil, err
 		}

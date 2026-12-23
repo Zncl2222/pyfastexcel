@@ -1,4 +1,5 @@
 """Behavior of compact Python row storage, fallback and list ownership."""
+
 from __future__ import annotations
 
 import io
@@ -59,10 +60,35 @@ def test_complete_public_file_and_bytes(tmp_path, monkeypatch):
 def test_compact_boundaries_and_multiple_style_plans(monkeypatch):
     w = Report()
     numbers = [
-        -(1 << 63), -(1 << 31) - 1, -(1 << 31), -32769, -32768, -129, -128,
-        -33, -32, -1, 0, 127, 128, 255, 256, 65535, 65536, 2**32 - 1,
-        2**32, 2**63 - 1, 2**63, 2**64 - 1,
-        1.75, -0.0, True, False, float('nan'), float('inf'), float('-inf'),
+        -(1 << 63),
+        -(1 << 31) - 1,
+        -(1 << 31),
+        -32769,
+        -32768,
+        -129,
+        -128,
+        -33,
+        -32,
+        -1,
+        0,
+        127,
+        128,
+        255,
+        256,
+        65535,
+        65536,
+        2**32 - 1,
+        2**32,
+        2**63 - 1,
+        2**63,
+        2**64 - 1,
+        1.75,
+        -0.0,
+        True,
+        False,
+        float('nan'),
+        float('inf'),
+        float('-inf'),
     ]
     w.append_rows([numbers, numbers[::-1]], style=['red', 'bold'] * 14 + [DEFAULT])
     w.append_row(['x' * n for n in (0, 31, 32, 255, 256, 65535, 65536)])
@@ -92,7 +118,10 @@ def test_snapshot_and_list_identity():
     ref = w.ws.sheet['Data']
     assert ref is w.ws.data
     assert ref == [
-        ((1, 'red'), (2, 'bold')), ((10, 'bold'), (2, 'bold')), [('value', 'bold')], [],
+        ((1, 'red'), (2, 'bold')),
+        ((10, 'bold'), (2, 'bold')),
+        [('value', 'bold')],
+        [],
     ]
     assert w.ws[0] is ref[0]
     ref[2][0] = ('edited', 'red')
