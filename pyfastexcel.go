@@ -55,6 +55,12 @@ func GetABIVersion() int64 {
 	return 2
 }
 
+// SupportsLiteralStrings advertises workbook-level literal cell handling.
+// New clients must not silently send the flag to an older shared library.
+//
+//export SupportsLiteralStrings
+func SupportsLiteralStrings() int64 { return 1 }
+
 // ExportV2 accepts a length-delimited PFX2 or legacy JSON payload and returns
 // raw XLSX bytes allocated by C. The caller owns the returned allocation and
 // must release it with FreeCPointer.

@@ -22,8 +22,8 @@ repos:
       args: ["--profile", "black", "--line-length", "100"]
       stages: [pre-commit]
 - repo: https://github.com/astral-sh/ruff-pre-commit
-  rev: v0.4.10
+  rev: 01a675ea018f2fb714478a5ffb83fcea8374bb06  # v0.15.21
   hooks:
-    - id: ruff
+    - id: ruff-check
       args: [ --fix ]
     - id: ruff-format

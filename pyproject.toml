@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=84.1.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -39,14 +39,14 @@ Repository = "https://github.com/Zncl2222/pyfastexcel"
 
 [project.optional-dependencies]
 dev = [
-    "pre-commit",
+    "pre-commit; python_version >= '3.11'",
     "pandas",
     "pytest",
     "pytest-cov",
+    "openpyxl>=3.1.5,<4",
+    "defusedxml>=0.7.1,<1",
     "pytest-xdist",
     "pip-tools",
-    "matplotlib;python_version < '3.13'",
-    "matplotlib>=3.9;python_version >= '3.13'",
     "eval-type-backport",
     "build",
     "ruff",
@@ -120,17 +120,22 @@ line-ending = "lf"
 
 [dependency-groups]
 dev = [
-    "pre-commit",
+    "pre-commit; python_version >= '3.11'",
     "pandas",
     "pytest",
     "pytest-cov",
+    "openpyxl>=3.1.5,<4",
+    "defusedxml>=0.7.1,<1",
     "pytest-xdist",
     "pip-tools",
-    "matplotlib;python_version < '3.13'",
-    "matplotlib>=3.9;python_version >= '3.13'",
     "eval-type-backport",
     "build",
     "ruff",
+]
+# Keep image processing out of normal test and documentation installs.
+plots = [
+    "matplotlib>=3.10; python_version >= '3.11'",
+    "pillow>=13.0.0; python_version >= '3.11'",
 ]
 docs = [
     "mkdocs",

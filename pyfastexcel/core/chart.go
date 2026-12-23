@@ -6,14 +6,13 @@ import (
 	"github.com/xuri/excelize/v2"
 )
 
-func getLineStyle(line map[string]interface{}) excelize.ChartLine {
-	var chartLine excelize.ChartLine
+func getLineStyle(line map[string]interface{}) excelize.LineOptions {
+	var chartLine excelize.LineOptions
 
 	lineMappings := []fieldMapping{
 		{Name: "Type", Type: "ChartLineType"},
 		{Name: "Smooth", Type: "bool"},
 		{Name: "Width", Type: "float64"},
-		{Name: "ShowMarkerLine", Type: "bool"},
 	}
 
 	setField(&chartLine, line, lineMappings)
@@ -51,7 +50,17 @@ func getSeriesStruct(series []interface{}) []excelize.ChartSeries {
 
 	for _, seriesMap := range series {
 		c := excelize.ChartSeries{}
-		setField(&c, seriesMap.(map[string]interface{}), chartSeriesMappings)
+		data := seriesMap.(map[string]interface{})
+		setField(&c, data, chartSeriesMappings)
+		// Excelize 2.11 models marker borders independently of the series line.
+		if line, ok := data["Line"].(map[string]interface{}); ok {
+			if visible, ok := line["ShowMarkerLine"].(bool); ok {
+				c.Marker.Border.Type = excelize.LineNone
+				if visible {
+					c.Marker.Border.Type = excelize.LineSolid
+				}
+			}
+		}
 		chartSeries = append(chartSeries, c)
 	}
 
@@ -180,7 +189,7 @@ func getAxisStruct(Axis interface{}) excelize.ChartAxis {
 		{Name: "Font", Type: "Font"},
 		{Name: "LogBase", Type: "float64"},
 		{Name: "NumFmt", Type: "ChartNumFmt"},
-		{Name: "Title", Type: "[]RichTextRun"},
+		{Name: "Title", Type: "ChartTitle"},
 		{Name: "axID", Type: "int"},
 	}
 
@@ -219,8 +228,8 @@ func getChartFill(fill interface{}) excelize.Fill {
 	return getFillStyle(fill.(map[string]interface{}))
 }
 
-func getBorderStruct(border interface{}) excelize.ChartLine {
-	var chartBorder excelize.ChartLine
+func getBorderStruct(border interface{}) excelize.LineOptions {
+	var chartBorder excelize.LineOptions
 
 	if border == nil {
 		return chartBorder
@@ -264,7 +273,7 @@ func (ew *ExcelWriter) addChart(sheet string, charts []interface{}) error {
 				Format:     format,
 				Legend:     legend,
 				Dimension:  dimension,
-				Title:      title,
+				Title:      excelize.ChartTitle{Paragraph: title},
 				XAxis:      xAxis,
 				YAxis:      yAxis,
 				PlotArea:   plotArea,

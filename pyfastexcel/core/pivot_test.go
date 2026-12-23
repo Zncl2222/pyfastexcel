@@ -2,6 +2,7 @@ package core
 
 import (
 	"fmt"
+	"reflect"
 	"testing"
 
 	"github.com/xuri/excelize/v2"
@@ -37,7 +38,7 @@ func TestGetPivotTableField(t *testing.T) {
 	}
 
 	for i := range expected {
-		if result[i] != expected[i] {
+		if !reflect.DeepEqual(result[i], expected[i]) {
 			t.Errorf("Expected %+v, but got %+v", expected[i], result[i])
 		}
 	}

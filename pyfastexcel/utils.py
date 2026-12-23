@@ -214,9 +214,13 @@ def cell_reference_to_index(index: str) -> tuple[int, int]:
     """
     Return the row and column index of the given Excel cell reference.
     """
-    alpha, num = _separate_alpha_numeric(index)
-    column = column_to_index(alpha)
-    row = int(num)
+    match = re.fullmatch(r'\$?([A-Z]{1,3})\$?([0-9]{1,7})', index)
+    if not match:
+        raise ValueError('Invalid cell reference.')
+    column = column_to_index(match[1])
+    row = int(match[2])
+    if not 1 <= row <= 1_048_576:
+        raise ValueError(f'Invalid row index: {row}')
     return row - 1, column - 1
 
 

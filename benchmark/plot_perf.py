@@ -16,10 +16,10 @@ with its percentage change against that baseline.
 Examples::
 
     # Auto-discover and plot every report in benchmark/results.
-    uv run python benchmark/plot_perf.py
+    uv run --group plots python benchmark/plot_perf.py
 
     # Pick specific reports and give them short legend labels.
-    uv run python benchmark/plot_perf.py \
+    uv run --group plots python benchmark/plot_perf.py \
         results/2026-07-16-stage-a-baseline.json \
         results/2026-07-16-stage-a-pfx2.json \
         --label "v1 baseline" "v2 pfx2" \

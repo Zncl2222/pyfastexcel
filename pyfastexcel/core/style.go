@@ -54,11 +54,13 @@ func setMappedValue(field reflect.Value, value interface{}, mappingType string) 
 		lineStyle := getLineStyle(value.(map[string]interface{}))
 		field.Set(reflect.ValueOf(lineStyle))
 	case "ChartLineType":
-		chartLineType := excelize.ChartLineType(value.(float64))
+		chartLineType := excelize.LineType(value.(float64))
 		field.Set(reflect.ValueOf(chartLineType))
 	case "ChartMarker":
 		markerStyle := getMarkerStyle(value.(map[string]interface{}))
 		field.Set(reflect.ValueOf(markerStyle))
+	case "ChartTitle":
+		field.Set(reflect.ValueOf(excelize.ChartTitle{Paragraph: getTitleStruct(value)}))
 	case "[]RichTextRun":
 		richTextRun := getTitleStruct(value)
 		field.Set(reflect.ValueOf(richTextRun))
@@ -147,6 +149,25 @@ func getFillStyle(fillMap map[string]interface{}) excelize.Fill {
 	return fillStyle
 }
 
+// cellFillStyle uses the default no-fill entry when a cell style does not
+// specify a color. Excelize 2.9 otherwise emits an empty <fill> for a pattern
+// with no colors, which openpyxl cannot deserialize. Leave charts unchanged.
+func cellFillStyle(settings map[string]interface{}) excelize.Fill {
+	fill := getFillStyle(settings)
+	if fill.Type == "gradient" && len(fill.Color) < 2 {
+		// The old Python Fill accepts a single color. Render the degenerate
+		// gradient as that solid color, or use no fill if color is omitted.
+		if len(fill.Color) == 1 {
+			return excelize.Fill{Type: "pattern", Pattern: 1, Color: fill.Color}
+		}
+		return excelize.Fill{}
+	}
+	if fill.Type == "pattern" && len(fill.Color) == 0 {
+		return excelize.Fill{}
+	}
+	return fill
+}
+
 // getBorderStyle extracts border style information from a map and returns a slice of excelize.Border objects.
 //
 // Args:
@@ -201,6 +222,18 @@ func getAlignmentStyle(alignmentMap map[string]interface{}) *excelize.Alignment 
 	}
 
 	setField(&alignmentStyle, alignmentMap, mappings)
+	// Older examples passed top as a horizontal alignment. Normalize these
+	// aliases before emitting styles.xml, where they are not valid enums.
+	switch alignmentStyle.Horizontal {
+	case "top", "bottom":
+		alignmentStyle.Vertical = alignmentStyle.Horizontal
+		alignmentStyle.Horizontal = ""
+	case "middle":
+		alignmentStyle.Horizontal = "center"
+	}
+	if alignmentStyle.Vertical == "middle" {
+		alignmentStyle.Vertical = "center"
+	}
 
 	return &alignmentStyle
 }
@@ -273,11 +306,22 @@ func createStylesOrdered(
 			return nil, nil, fmt.Errorf("style %q is missing from metadata", key)
 		}
 		customNumFmt := style.(map[string]interface{})["CustomNumFmt"].(string)
+		alignment := getAlignmentStyle(style.(map[string]interface{})["Alignment"].(map[string]interface{}))
+		switch alignment.Horizontal {
+		case "", "general", "left", "center", "right", "fill", "justify", "centerContinuous", "distributed":
+		default:
+			return nil, nil, fmt.Errorf("style %q: invalid horizontal alignment", key)
+		}
+		switch alignment.Vertical {
+		case "", "top", "center", "bottom", "justify", "distributed":
+		default:
+			return nil, nil, fmt.Errorf("style %q: invalid vertical alignment", key)
+		}
 		customStyle, err := file.NewStyle(&excelize.Style{
 			Font:         getFontStyle(style.(map[string]interface{})["Font"].(map[string]interface{})),
-			Fill:         getFillStyle(style.(map[string]interface{})["Fill"].(map[string]interface{})),
+			Fill:         cellFillStyle(style.(map[string]interface{})["Fill"].(map[string]interface{})),
 			Border:       getBorderStyle(style.(map[string]interface{})["Border"].(map[string]interface{})),
-			Alignment:    getAlignmentStyle(style.(map[string]interface{})["Alignment"].(map[string]interface{})),
+			Alignment:    alignment,
 			Protection:   getProtectionStyle(style.(map[string]interface{})["Protection"].(map[string]interface{})),
 			CustomNumFmt: &customNumFmt,
 		})

@@ -3,6 +3,7 @@ package core
 import (
 	"fmt"
 	"strconv"
+	"strings"
 
 	"github.com/xuri/excelize/v2"
 )
@@ -361,7 +362,16 @@ func (ew *ExcelWriter) setDataValidation(sheet string, validation []interface{})
 // sheet (string): The name of the sheet to add the comments.
 // comment ([]interface{}): An array containing the comment data, including the cell, author, and paragraph.
 func (ew *ExcelWriter) addComment(sheet string, comment []interface{}) error {
+	// Excel supports one note per cell. The workbook and worksheet APIs
+	// can both add notes, so preserve the last assignment before serializing.
+	last := make(map[string]int, len(comment))
+	for i, c := range comment {
+		last[strings.ToUpper(c.(map[string]interface{})["cell"].(string))] = i
+	}
 	for index, c := range comment {
+		if index != last[strings.ToUpper(c.(map[string]interface{})["cell"].(string))] {
+			continue
+		}
 		paragraph := make([]excelize.RichTextRun, 0)
 		commentData := c.(map[string]interface{})
 		for _, p := range commentData["paragraph"].([]interface{}) {

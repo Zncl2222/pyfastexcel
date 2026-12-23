@@ -3,6 +3,7 @@ from __future__ import annotations
 import math
 import os
 import struct
+from itertools import repeat
 from typing import Any
 
 import msgspec
@@ -13,6 +14,63 @@ WIRE_ENV_VAR = 'PYFASTEXCEL_WIRE'
 MAX_WIRE_METADATA_BYTES = 64 << 20
 _MSGPACK_MIN_INT = -(1 << 63)
 _MSGPACK_MAX_INT = (1 << 64) - 1
+
+
+_PLAIN_TYPES = {int, str, bool, type(None)}
+
+
+class _CompactRows:
+    """Keep immutable row snapshots and share style names until public access."""
+
+    def __init__(self) -> None:
+        self.rows: list[tuple[tuple | range, str | tuple, bool]] = []
+        self.needs_check: set[int] = set()
+
+    def __len__(self) -> int:
+        return len(self.rows)
+
+    def stage(self, values, styles) -> bool:
+        # Never consume a one-shot iterator while probing the fast path.
+        if type(values) not in (tuple, list, range) or type(styles) not in (str, tuple):
+            return False
+        if isinstance(styles, tuple) and len(values) != len(styles):
+            return False
+        # A range is already an immutable snapshot. Materializing it here
+        # would create a Python int object for every cell.
+        if isinstance(values, range):
+            snapshot = values
+        else:
+            snapshot = tuple(values)
+            for value in snapshot:
+                kind = type(value)
+                if kind is int or kind is str or kind is bool:
+                    continue
+                if kind is not float or not math.isfinite(value):
+                    return False
+        # msgspec enforces the PFX2 integer bounds at encode time.
+        self.rows.append((snapshot, styles, False))
+        return True
+
+    def expand(self) -> list:
+        result = []
+        for values, styles, mutable in self.rows:
+            names = repeat(styles) if isinstance(styles, str) else styles
+            pairs = zip(values, names)
+            result.append(list(pairs) if mutable else tuple(pairs))
+        return result
+
+
+def _expanded(export_data):
+    """Provide the original wire representation without mutating the worksheet."""
+    content = export_data.get('content', {})
+    updates = {}
+    for name, sheet in content.items():
+        rows = sheet.get('Data')
+        if isinstance(rows, _CompactRows):
+            updates[name] = dict(sheet, Data=rows.expand())
+    if not updates:
+        return export_data
+    return dict(export_data, content={**content, **updates})
 
 
 # D203 conflicts with Ruff's formatter, which removes this blank line.
@@ -31,7 +89,7 @@ def use_json_wire() -> bool:
 
 def encode_json_payload(export_data: dict[str, Any]) -> bytes:
     """Encode the complete legacy payload."""
-    return msgspec.json.encode(export_data)
+    return msgspec.json.encode(_expanded(export_data))
 
 
 def _normalize_scalar(value: Any) -> Any:
@@ -71,6 +129,13 @@ def _fast_no_style_row(row: Any) -> Any:  # noqa: D213
     Raises _RowNeedsCare for anything the tight type dispatch does not cover,
     so ``_encode_no_style_row`` keeps the exact legacy semantics for rare rows.
     """
+    if type(row) in (list, tuple):
+        try:
+            if set(map(type, row)) <= _PLAIN_TYPES:
+                return row
+        except TypeError:
+            # Custom metaclasses need not be hashable.
+            pass
     isfinite = math.isfinite
     for value in row:
         value_type = type(value)
@@ -140,6 +205,36 @@ def _encode_styled_row(row: Any, style_ids: dict[str, int]) -> list[Any]:
     return encoded_row
 
 
+def _encode_compact(rows, style_ids, encode_into, stream):
+    """Resolve a shared immutable style plan once, at export time."""
+    previous = object()
+    ids = ()
+    for index, (values, names, _) in enumerate(rows.rows):
+        if names is not previous:
+            try:
+                if isinstance(names, str):
+                    ids = style_ids[names]
+                else:
+                    ids = tuple(style_ids[name] for name in names)
+            except (TypeError, KeyError):
+                # Keep public errors and JSON decisions in the original encoder.
+                seq = repeat(names) if isinstance(names, str) else names
+                encoded = _encode_styled_row(zip(values, seq), style_ids)
+                encode_into(encoded, stream, -1)
+                continue
+            previous = names
+        if index in rows.needs_check:
+            try:
+                values = _fast_no_style_row(values)
+            except _RowNeedsCare:
+                values = _encode_no_style_row(values)
+        columns = repeat(ids) if isinstance(ids, int) else ids
+        try:
+            encode_into(tuple(zip(values, columns)), stream, -1)
+        except OverflowError as exc:
+            raise _UseLegacyJSON from exc
+
+
 def encode_v2_payload(export_data: dict[str, Any]) -> bytes:  # noqa: D213
     """Encode the version-2 metadata + row-stream framing.
 
@@ -177,7 +272,13 @@ def encode_v2_payload(export_data: dict[str, Any]) -> bytes:  # noqa: D213
         sheet_offsets.append(len(row_stream))
         sheet = export_data['content'][sheet_name]
         no_style = bool(sheet.get('NoStyle', False))
-        for row in sheet.get('Data', []):
+        rows = sheet.get('Data', [])
+        if isinstance(rows, _CompactRows):
+            if not no_style:
+                _encode_compact(rows, style_ids, encode_into, row_stream)
+                continue
+            rows = rows.expand()
+        for row in rows:
             # The tight loops cover well-formed scalar rows; anything unusual
             # retries through the careful encoders, which own the exact error
             # messages and the legacy-JSON fallback semantics.
@@ -191,7 +292,10 @@ def encode_v2_payload(export_data: dict[str, Any]) -> bytes:  # noqa: D213
                     encoded_row = _fast_styled_row(row, style_ids)
                 except (_RowNeedsCare, TypeError, ValueError, KeyError):
                     encoded_row = _encode_styled_row(row, style_ids)
-            encode_into(encoded_row, row_stream, -1)
+            try:
+                encode_into(encoded_row, row_stream, -1)
+            except OverflowError as exc:
+                raise _UseLegacyJSON from exc
 
     metadata['content'] = metadata_content
     metadata['_pyfastexcel_wire'] = {
@@ -204,11 +308,9 @@ def encode_v2_payload(export_data: dict[str, Any]) -> bytes:  # noqa: D213
     if len(metadata_bytes) > MAX_WIRE_METADATA_BYTES:
         raise _UseLegacyJSON
 
-    payload = bytearray(WIRE_MAGIC)
-    payload.extend(struct.pack('>Q', len(metadata_bytes)))
-    payload.extend(metadata_bytes)
-    payload.extend(row_stream)
-    return bytes(payload)
+    return b''.join(
+        (WIRE_MAGIC, struct.pack('>Q', len(metadata_bytes)), metadata_bytes, row_stream)
+    )
 
 
 def encode_payload(export_data: dict[str, Any], *, force_json: bool = False) -> bytes:

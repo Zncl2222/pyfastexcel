@@ -1,6 +1,7 @@
 package core
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -32,7 +33,10 @@ type ExcelWriter struct {
 	PivotSourceHeaders map[string]map[int][]interface{}
 	// WireRowStream references the MessagePack row bytes of a PFX2 payload;
 	// sheet_offsets index into it for concurrent per-sheet decoding.
-	WireRowStream []byte
+	WireRowStream  []byte
+	allowDirect    bool
+	literalStrings bool
+	direct         map[string]directSheet
 }
 
 // WriteExcel takes a JSON string containing file properties, styles,
@@ -102,13 +106,18 @@ func newExcelWriter(data []byte) (*ExcelWriter, error) {
 	if !ok {
 		return nil, fmt.Errorf("workbook metadata field %q must be an array", "sheet_order")
 	}
+	literal, ok := strJson["_pyfastexcel_literal_strings"].(bool)
+	if _, exists := strJson["_pyfastexcel_literal_strings"]; exists && !ok {
+		return nil, fmt.Errorf("literal string option must be boolean")
+	}
 	writer := &ExcelWriter{
-		File:       excelize.NewFile(),
-		StyleMap:   styleMap,
-		Content:    content,
-		FileProps:  fileProps,
-		Protection: protection,
-		SheetOrder: sheetOrder,
+		literalStrings: literal,
+		File:           newWorkbookFile(),
+		StyleMap:       styleMap,
+		Content:        content,
+		FileProps:      fileProps,
+		Protection:     protection,
+		SheetOrder:     sheetOrder,
 		// Engine:     strJson["engine"],
 	}
 	return writer, nil
@@ -225,6 +234,13 @@ func (ew *ExcelWriter) buildLegacyWorkbook() error {
 }
 
 func (ew *ExcelWriter) writeToBytes() ([]byte, error) {
+	if ew.direct != nil {
+		var output bytes.Buffer
+		if err := ew.writeTo(&output); err != nil {
+			return nil, err
+		}
+		return output.Bytes(), nil
+	}
 	buffer, err := ew.File.WriteToBuffer()
 	if err != nil {
 		return nil, fmt.Errorf("serialize workbook: %w", err)
@@ -233,6 +249,9 @@ func (ew *ExcelWriter) writeToBytes() ([]byte, error) {
 }
 
 func (ew *ExcelWriter) writeTo(output io.Writer) error {
+	if ew.direct != nil {
+		return ew.streamXML(output)
+	}
 	if err := ew.File.Write(output); err != nil {
 		return fmt.Errorf("serialize workbook: %w", err)
 	}
@@ -358,7 +377,7 @@ func (ew *ExcelWriter) performStreamWrite(
 				if cellData == nil {
 					continue
 				}
-				cell, err := createCell(cellData.([]interface{}), ew.StyleIDs)
+				cell, err := createCellWithPolicy(cellData.([]interface{}), ew.StyleIDs, ew.literalStrings)
 				if err != nil {
 					return nil, fmt.Errorf("sheet %q row %d column %d: %w", sheet, i+1, j+1, err)
 				}
@@ -467,7 +486,7 @@ func (ew *ExcelWriter) performNormalWrite(sheet string, sheetData map[string]int
 				if item == nil {
 					continue
 				}
-				cell, err := createCell(item.([]interface{}), ew.StyleIDs)
+				cell, err := createCellWithPolicy(item.([]interface{}), ew.StyleIDs, ew.literalStrings)
 				if err != nil {
 					return fmt.Errorf("sheet %q row %d column %d: %w", sheet, i+1, column+1, err)
 				}

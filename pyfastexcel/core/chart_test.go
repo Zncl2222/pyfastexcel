@@ -1,6 +1,7 @@
 package core
 
 import (
+	"reflect"
 	"testing"
 
 	"github.com/xuri/excelize/v2"
@@ -13,13 +14,13 @@ func TestGetLineStyle(t *testing.T) {
 		"Width":  2.0,
 	}
 
-	expected := excelize.ChartLine{
-		Type:   excelize.ChartLineSolid,
+	expected := excelize.LineOptions{
+		Type:   excelize.LineSolid,
 		Smooth: true,
 		Width:  2.0,
 	}
 	result := getLineStyle(lineData)
-	if result != expected {
+	if !reflect.DeepEqual(result, expected) {
 		t.Errorf("getLineStyle() = %v, want %v", result, expected)
 	}
 }
@@ -63,7 +64,7 @@ func TestGetSeriesStruct(t *testing.T) {
 			Values:     "B1:B10",
 			Sizes:      "C1:C10",
 			Fill:       excelize.Fill{Color: []string{"0000FF"}},
-			Line:       excelize.ChartLine{Type: excelize.ChartLineSolid, Width: 1.0},
+			Line:       excelize.LineOptions{Type: excelize.LineSolid, Width: 1.0},
 			Marker:     excelize.ChartMarker{Symbol: "square", Size: 5},
 		},
 	}
@@ -342,8 +343,8 @@ func TestGetBorderStruct(t *testing.T) {
 		"Width":  2.5,
 	}
 
-	expected := excelize.ChartLine{
-		Type:   excelize.ChartLineSolid,
+	expected := excelize.LineOptions{
+		Type:   excelize.LineSolid,
 		Smooth: true,
 		Width:  2.5,
 	}
@@ -463,5 +464,19 @@ func TestAddChart(t *testing.T) {
 	}
 	if err := file.Close(); err != nil {
 		t.Fatalf("close workbook: %v", err)
+	}
+}
+
+func TestMarkerBordersAndAxisTitle(t *testing.T) {
+	series := getSeriesStruct([]any{
+		map[string]any{"Line": map[string]any{"ShowMarkerLine": true}},
+		map[string]any{"Line": map[string]any{"ShowMarkerLine": false}},
+	})
+	if series[0].Marker.Border.Type != excelize.LineSolid || series[1].Marker.Border.Type != excelize.LineNone {
+		t.Fatal("marker border visibility did not survive chart conversion")
+	}
+	axis := getAxisStruct(map[string]any{"Title": []any{map[string]any{"Text": "時間"}}})
+	if parts := axis.Title.Paragraph; len(parts) != 1 || parts[0].Text != "時間" {
+		t.Fatalf("unexpected axis title: %v", parts)
 	}
 }
